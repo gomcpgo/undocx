@@ -13,11 +13,19 @@ import (
 // cell is in its column: a cell merged across columns is followed by as many
 // tabs as it covers columns. The paragraphs of a cell are joined with a
 // space. A table inside a cell follows the row it stands in.
+//
+// The mark of a footnote or an endnote is left out of the text that refers
+// to it, so that the words on either side of it stay words: "rates rise each
+// year", not "rates rise1 each year". A note is its mark and its text, with
+// a newline between its paragraphs.
 func (b Block) Text() string {
-	if b.Kind == Table {
+	switch b.Kind {
+	case Table:
 		var sb strings.Builder
 		b.Table.text(&sb)
 		return sb.String()
+	case Note:
+		return b.noteText()
 	}
 	if b.Label != "" {
 		return b.Label + " " + PlainText(b.Inlines)
@@ -40,12 +48,19 @@ func (b Block) Text() string {
 // A table is a pipe table, with its header row first. Markdown has no way to
 // write a merged cell, a table within a cell or a second header row, so a
 // table with any of these is written as an HTML table instead.
+//
+// A reference to a footnote or an endnote is written [^name], and the note
+// as a footnote definition, "[^name]: text", with the paragraphs after its
+// first indented by four spaces. Inside an HTML table the reference is
+// written the same way, as text.
 func (b Block) Markdown() string {
 	switch b.Kind {
 	case Table:
 		var sb strings.Builder
 		b.Table.markdown(&sb)
 		return sb.String()
+	case Note:
+		return b.noteMarkdown()
 	case Heading:
 		return strings.Repeat("#", min(max(b.Level, 1), 6)) + " " + b.headingText()
 	case Title:
@@ -106,6 +121,7 @@ type segment struct {
 	m     marks
 	link  string
 	isBrk bool
+	ref   string // the name of a note referred to here
 }
 
 func segments(in []Inline, heading, cell bool) []segment {
@@ -116,6 +132,12 @@ func segments(in []Inline, heading, cell bool) []segment {
 				segs = append(segs, segment{text: " "})
 			} else {
 				segs = append(segs, segment{isBrk: true})
+			}
+			continue
+		}
+		if x.Kind == NoteRef {
+			if x.Note != "" {
+				segs = append(segs, segment{ref: x.Note})
 			}
 			continue
 		}
@@ -135,7 +157,7 @@ func segments(in []Inline, heading, cell bool) []segment {
 	}
 	// White space between two parts of the same link belongs to the link.
 	for i := range segs {
-		if segs[i].isBrk || strings.TrimSpace(segs[i].text) != "" {
+		if segs[i].isBrk || segs[i].ref != "" || strings.TrimSpace(segs[i].text) != "" {
 			continue
 		}
 		segs[i].link = ""
@@ -171,8 +193,13 @@ func render(in []Inline, heading, start, cell bool) string {
 			i++
 			continue
 		}
+		if segs[i].ref != "" {
+			sb.WriteString(noteRef(segs[i].ref))
+			i++
+			continue
+		}
 		j := i
-		for j < len(segs) && !segs[j].isBrk && segs[j].link == segs[i].link {
+		for j < len(segs) && !segs[j].isBrk && segs[j].ref == "" && segs[j].link == segs[i].link {
 			j++
 		}
 		run := segs[i:j]

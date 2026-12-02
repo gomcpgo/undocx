@@ -20,10 +20,11 @@ internal/opc: the zip archive as a package: parts, content types, relationships
   │ internal/xmlstream: tokens from a part, with limits, one namespace dialect,
   │                     and mc:AlternateContent resolved
   ▼
-internal/wml: the styles and the list definitions, read whole
+internal/wml: the styles, the list definitions and the settings, read whole
 internal/body: the main part, read as a stream into blocks, with the list
                counters kept as it goes (internal/numfmt writes the numbers)
-               and each table kept until it ends
+               and each table kept until it ends; the footnotes and endnotes,
+               read whole the first time the text refers to one
   ▼
 internal/model: blocks and inline runs, and their Markdown and plain text
   ▼
@@ -76,6 +77,7 @@ Defaults were set against a corpus of 965 real documents: the largest part is 18
 - **`Info` reports what the file says.** Counts of pages and words are whatever the last program saved. Nothing is recounted.
 - **Lenient values.** A revision that is not a number, or a date in no recognised form, is left at zero and is not an error. A time without a zone is taken as UTC.
 - **Flags that need a pass over the document are not in `Info`.** Whether a document has tracked changes cannot be read from its properties. That will come with the body reader.
+- **The settings part is read for how notes are numbered,** and for nothing else yet. If it cannot be read, notes are numbered the usual way and a warning says so.
 
 ### Reading the body
 
@@ -176,6 +178,46 @@ As plain text:
 - **The paragraphs of a cell are joined with a space,** since a line end would end the row.
 - **A table in a cell follows the row it stands in.**
 
+### Footnotes and endnotes
+
+A note is a block of its own, and the place in the text that refers to it is an inline of its own. The rules below come from the standard and from documents run through LibreOffice, whose HTML export shows the mark of every reference; where Word may differ, that is said.
+
+Where a note stands:
+
+- **A note follows the block that refers to it,** not the end of the document: after its paragraph, or after the table when the reference is in a cell, since a cell cannot hold a footnote. A program that cuts the document into pieces by blocks gets each note in the piece that refers to it, and output cut at `MaxBytes` keeps the notes of what it kept. The cost is that the words are in another order than in a converter that collects the notes at the end.
+- **In a table that only frames text, the note follows its paragraph,** because the paragraphs are handed on as paragraphs.
+- **The notes of a paragraph come before its text boxes.**
+- **Header rows said again in a later part of a long table do not bring their notes again.**
+- **The notes part is read whole, the first time the text refers to a note of its kind.** A document with no notes, or one read only part of the way, pays nothing. Each note is handed on once and then let go. The largest notes part in the corpus is 80 KiB; the limit on the size of a part bounds it.
+- **A note is read like the body:** paragraphs, lists, tables, fields, tracked changes, with links looked up in the relationships of its own part. A heading in a note is a paragraph. A reference to a note inside a note is passed over.
+
+The mark:
+
+- **A note has the mark Word shows,** so that "see note 12 above" still points at note 12. Footnotes count 1, 2, 3 and endnotes i, ii, iii unless the settings say otherwise (`w:footnotePr` and `w:endnotePr`: the format, the first number, and where the numbers start again). LibreOffice shows endnotes as i, ii, iii when the document states no format, and that is the format Word offers for endnotes. Checked against LibreOffice: in 41 of the 43 corpus documents with notes the marks are the same, in the same order.
+- **Notes are numbered in the order of their references,** not in the order or by the IDs they are stored under.
+- **A reference that is not shown takes no number and brings no note:** one in deleted, moved-away or hidden text, or in a field result that is left out. LibreOffice cannot confirm this: its exports show deleted and hidden text, and number the notes in it. Whether Word skips the number of a note in hidden text has not been checked.
+- **A reference to a note that cannot be found is left out and still takes its number,** so that the marks after it stay right. LibreOffice numbers it too. A warning counts such references.
+- **A custom mark is the mark** (`w:customMarkFollows`: the rest of the run), and takes no number; LibreOffice agrees. The note has the mark a second time, as ordinary text at its start. That copy is left out when it is followed by white space or is a run of its own.
+- **A note referred to twice is written once, and each reference takes a number.** The second reference names the note that is already there. LibreOffice numbers each reference and shows the note again each time. Word makes a cross-reference to a note with a field, not with a second reference, and no corpus document has one.
+- **Numbers that start again in each section do so after the paragraph that ends the section,** as the standard defines `eachSect`. LibreOffice numbers such a document through, so this rule has only the standard behind it.
+- **Numbers that start again on each page are counted through the document,** with a warning: where a page ends is not in the file. The marks are then not the ones Word shows.
+- **The settings of the document are used for all of it.** A section may state its own numbering in its `w:sectPr`, but that comes at the end of the section, after the references it governs. Word and LibreOffice write the numbering in both places. LibreOffice reads it only from the sections; one corpus document has a section that differs from its settings, and its marks still agree.
+- **What a note puts around its own number is not its text:** an opening bracket before `w:footnoteRef`, and a closing bracket, full stop, colon or slash straight after it. Corpus documents write their notes "(1) See above" and "1/ See above", which would otherwise read "() See above" and "/ See above".
+- **A note with nothing to show is left out with its reference.** Today that includes a note that holds only a picture.
+
+Names in Markdown:
+
+- **The name of a note is its mark:** `[^3]`, `[^iv]`, `[^*]`. Characters that would end a footnote label, a code span, a tag or a table cell are taken out, as is white space, and a name is at most 24 characters. A note with no mark at all is called `note`.
+- **Two notes with one mark get different names.** This happens when footnotes and endnotes are both numbered in decimal, when the numbers start again in each section, and with a custom mark used twice. The later note has a number added: `[^1-2]`. Its mark, in `Block.Label`, is still `1`.
+- **A note is a footnote definition,** with the paragraphs after its first indented four spaces. A note that begins with a table has its label on a line of its own. pandoc reads these forms in its `gfm`, `markdown` and `commonmark_x` readers; other Markdown readers have not been tried.
+- **A note in a nested list waits until the list is back at the margin.** A footnote definition belongs at the margin, and one written there between two nested items ends the list: in pandoc the items after it come out as a new list at the top level. A note between two items at the margin is written in place; the list goes on after it with its number.
+- **In an HTML table a reference is the text `[^3]`,** since nothing between the tags of an HTML block is Markdown. A reader still finds the note by it. A program that renders the Markdown may leave such a note out: pandoc does not show a note that is referred to only from an HTML table.
+
+Plain text:
+
+- **The mark is left out of the text that refers to it,** so that the words on either side stay words: "rates rise each year", not "rates rise1 each year", which is what LibreOffice's text export writes. A heading path leaves it out for the same reason.
+- **A note is a line after the block that refers to it:** its mark, a space, its text, with a line for each further paragraph.
+
 ### Tracked changes
 
 The document is read as it looks with every change accepted.
@@ -228,6 +270,7 @@ The document is read as it looks with every change accepted.
 - **Fixtures** (`internal/docxtest/fixtures.go`): one document per feature, with the text Word displays and checks on what a reader must and must not output. Every fixture ends with a paragraph after its last table, as Word writes it: LibreOffice hangs on a body that ends with a table.
 - **Hostile archives** are built with `docxtest.Zip`, which takes entries as given: repeated names, leading slashes, backslashes, an encryption flag. `docxtest.CompoundFile` writes the container of the older formats, and was checked with two independent readers.
 - **`TestFixtures` runs every fixture through `Text` and `Markdown`** and applies its checks. Fixtures whose features are not built yet are listed with the reason; one of them passing is a failure too, so the list cannot go stale.
-- **Fuzz targets:** `FuzzDetect` (sniffing and the compound-file directory), `FuzzReader` (the XML reader), `FuzzOpen` in `opc` and `FuzzOpen` on the public API, `FuzzBody` (a main part, a styles part and a numbering part of arbitrary bytes inside a sound package), and `FuzzFormat` (the number formats).
+- **Fuzz targets:** `FuzzDetect` (sniffing and the compound-file directory), `FuzzReader` (the XML reader), `FuzzOpen` in `opc` and `FuzzOpen` on the public API, `FuzzBody` (a main part, a styles part and a numbering part of arbitrary bytes inside a sound package), `FuzzNotes` (the same for the main part, the footnotes, the endnotes and the settings, checking that every note has a name of its own and follows a reference to it), and `FuzzFormat` (the number formats). The fuzzing engine spends up to a minute making each new input smaller, and these inputs are large; `-fuzzminimizetime 1s` keeps it fuzzing.
 - **`TestTables` and `TestTableGrid` state the table rules,** one small document for each, with both outputs written out. `TestTableTime` guards the costs: a long table, cells that claim to be wide, one very wide row over many short ones, and deep nesting.
-- **Not in this repository:** a corpus of documents written by Word and other programs, a harness that compares against other converters, a check of list labels against LibreOffice's, a check of table grids against pandoc's HTML output, and a mutation sweep that damages every corpus file. They are run before each release, and their documents are never committed.
+- **`TestNotes` states the rules for notes** the same way, and `TestNoteTime` guards their cost: many notes, many notes with one mark, and one note referred to many times.
+- **Not in this repository:** a corpus of documents written by Word and other programs, a harness that compares against other converters, a check of list labels against LibreOffice's, a check of table grids against pandoc's HTML output, a check of the marks and text of notes against LibreOffice's HTML output, and a mutation sweep that damages every corpus file. They are run before each release, and their documents are never committed.

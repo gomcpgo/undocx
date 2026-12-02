@@ -168,7 +168,8 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 
 // blocks prints one JSON object per block: its kind, level, style, heading
 // path and text. For a table the text is a line for each row, with a tab
-// between cells.
+// between cells. A note has its name, and a block that refers to notes has
+// their names.
 func blocks(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blocks", flag.ExitOnError)
 	toc := fs.Bool("toc", false, "keep the generated table of contents")
@@ -197,13 +198,25 @@ func blocks(ctx context.Context, args []string) error {
 			Rows      int      `json:"rows,omitempty"`
 			Columns   int      `json:"columns,omitempty"`
 			Continued bool     `json:"continued,omitempty"`
+			Note      string   `json:"note,omitempty"`
+			Endnote   bool     `json:"endnote,omitempty"`
+			Refs      []string `json:"refs,omitempty"`
 			Text      string   `json:"text"`
 		}{Kind: b.Kind.String(), Level: b.Level, Label: b.Label, Style: b.Style, Path: b.Path}
-		if b.Kind == undocx.Table {
+		switch b.Kind {
+		case undocx.Table:
 			out.Rows, out.Columns, out.Continued = len(b.Table.Rows), b.Table.Columns, b.Table.Continued
 			out.Text = b.Text()
-		} else {
+		case undocx.Note:
+			out.Note, out.Endnote = b.Note.Name, b.Note.Endnote
+			out.Text = undocx.Block{Kind: undocx.Note, Note: b.Note}.Text()
+		default:
 			out.Text = undocx.Block{Inlines: b.Inlines}.Text()
+			for _, in := range b.Inlines {
+				if in.Kind == undocx.NoteRef {
+					out.Refs = append(out.Refs, in.Note)
+				}
+			}
 		}
 		enc.Encode(out)
 	}

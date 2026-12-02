@@ -349,7 +349,7 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 	segs := segments(in, heading, true)
 	link := ""
 	for _, s := range segs {
-		if s.link != link || s.isBrk {
+		if s.link != link || s.isBrk || s.ref != "" {
 			if link != "" {
 				sb.WriteString("</a>")
 			}
@@ -357,6 +357,12 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 		}
 		if s.isBrk {
 			sb.WriteString("<br>")
+			continue
+		}
+		if s.ref != "" {
+			// Nothing between the tags of an HTML block is Markdown, so
+			// this is text. It still names the note that follows the table.
+			sb.WriteString(htmlText.Replace(noteRef(s.ref)))
 			continue
 		}
 		if s.link != link {

@@ -13,6 +13,11 @@ import (
 // label is written as text at the start of a paragraph, indented so that it
 // stays inside the item above it: Markdown cannot show "4.1" as an item of
 // "4.", but it can keep it in that item.
+//
+// A note is written after the block that refers to it. Markdown takes a
+// footnote definition only at the margin, so a note referred to inside a
+// nested list is kept until the list is back at the margin, and written
+// there. End returns the notes still kept when the document ends.
 type MarkdownWriter struct {
 	n int
 	// open is the list items that later items may nest in, outermost
@@ -24,6 +29,8 @@ type MarkdownWriter struct {
 	// item reports that the last block written was a list item that
 	// Markdown sees as one.
 	item bool
+	// held is the notes kept until the list is back at the margin.
+	held []string
 }
 
 type openItem struct {
@@ -45,6 +52,12 @@ func (w *MarkdownWriter) Block(b Block) string {
 	if md == "" {
 		return ""
 	}
+	if b.Kind == Note && len(w.open) > 0 {
+		// The next block may be nested in the item above, and a footnote
+		// definition between the two would end the list.
+		w.held = append(w.held, md)
+		return ""
+	}
 	sep := ""
 	if w.n > 0 {
 		sep = "\n\n"
@@ -52,7 +65,7 @@ func (w *MarkdownWriter) Block(b Block) string {
 	w.n++
 	if b.Kind != ListItem {
 		w.open, w.last, w.item = w.open[:0], w.last[:0], false
-		return sep + md
+		return w.End() + sep + md
 	}
 
 	for n := len(w.open); n > 0 && w.open[n-1].level >= b.Level; n = len(w.open) {
@@ -70,6 +83,14 @@ func (w *MarkdownWriter) Block(b Block) string {
 	if n := len(w.last); n > 0 && w.last[n-1].indent == indent {
 		prev = &w.last[n-1]
 	}
+	notes := ""
+	if indent == 0 {
+		// At the margin again: the notes kept come before this item, and
+		// an empty line after them.
+		if notes = w.End(); notes != "" {
+			w.item = false
+		}
+	}
 
 	marker := markerWidth(b)
 	pad := strings.Repeat(" ", indent)
@@ -81,7 +102,7 @@ func (w *MarkdownWriter) Block(b Block) string {
 		}
 		w.open = append(w.open, openItem{b.Level, indent})
 		w.item = false
-		return sep + pad + indentLines(md, indent)
+		return notes + sep + pad + indentLines(md, indent)
 	}
 
 	this := lastItem{indent: indent, bullet: b.LabelKind == LabelBullet}
@@ -108,7 +129,23 @@ func (w *MarkdownWriter) Block(b Block) string {
 	}
 	w.open = append(w.open, openItem{b.Level, indent + marker})
 	w.item = true
-	return sep + pad + indentLines(md, indent+marker)
+	return notes + sep + pad + indentLines(md, indent+marker)
+}
+
+// End returns the notes that were kept and not yet written, each preceded
+// by an empty line as Block returns them. Call it when the last block has
+// been written.
+func (w *MarkdownWriter) End() string {
+	if len(w.held) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, md := range w.held {
+		sb.WriteString("\n\n")
+		sb.WriteString(md)
+	}
+	w.held = w.held[:0]
+	return sb.String()
 }
 
 // markerWidth returns how many characters the list marker of an item and
