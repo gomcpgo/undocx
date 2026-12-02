@@ -375,6 +375,41 @@ func Fixtures() []Fixture {
 			Markdown: []string{"[^1]"},
 		},
 		{
+			Name:  "notes-marks",
+			About: "a footnote with a typed mark, one of two paragraphs, one in a table cell, and one whose reference is a tracked deletion",
+			Doc: func() *Doc {
+				sup := `<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>`
+				ref := func(id string) string {
+					return `<w:r>` + sup + `<w:footnoteReference w:id="` + id + `"/></w:r>`
+				}
+				note := func(id string, paragraphs ...string) string {
+					out := `<w:footnote w:id="` + id + `">`
+					for i, text := range paragraphs {
+						mark := ""
+						if i == 0 {
+							mark = `<w:r>` + sup + `<w:footnoteRef/></w:r>`
+							text = " " + text
+						}
+						out += `<w:p>` + mark + R(text) + `</w:p>`
+					}
+					return out + `</w:footnote>`
+				}
+				return New().Footnotes(
+					`<w:footnote w:id="1"><w:p><w:r>`+sup+`<w:t>*</w:t></w:r>`+R(" Before tax.")+`</w:p></w:footnote>`+
+						note("2", "See the schedule.", "It is updated yearly.")+note("3", "DELETEDNOTE")+note("4", "Fixed for the term.")).
+					Body(
+						Para(R("Fees"), `<w:r>`+sup+`<w:footnoteReference w:customMarkFollows="1" w:id="1"/><w:t>*</w:t></w:r>`, R(" apply"), ref("2"),
+							`<w:del w:id="1"`+revAttrs+`><w:r>`+sup+`<w:footnoteReference w:id="3"/></w:r></w:del>`, R(".")),
+						Tbl(2, Tr(`<w:tc><w:p>`+R("Rate")+ref("4")+`</w:p></w:tc>`, Tc("5%")), Tr(Tc("Term"), Tc("2 years"))),
+						P("End."))
+			},
+			Text:     lines("Fees apply.", "Rate\t5%", "Term\t2 years", "End.", "Before tax.", "See the schedule.", "It is updated yearly.", "Fixed for the term."),
+			Must:     []string{"Before tax.", "See the schedule.", "It is updated yearly.", "Fixed for the term."},
+			MustNot:  []string{"DELETEDNOTE"},
+			Once:     []string{"Before tax.", "Fixed for the term."},
+			Markdown: []string{"[^"},
+		},
+		{
 			Name:  "revisions",
 			About: "tracked insertion and deletion, a formatting change, a deleted paragraph mark and a deleted table row",
 			Doc: func() *Doc {

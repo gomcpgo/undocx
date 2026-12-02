@@ -70,6 +70,15 @@ type Config struct {
 	// Placeholders keeps the prompt text of content controls that nobody
 	// has filled in.
 	Placeholders bool
+	// Footnotes and Endnotes say how the notes are numbered. Their zero
+	// value numbers from 0; wml.NoSettings gives the settings of a document
+	// that states none.
+	Footnotes, Endnotes wml.NoteProps
+	// OpenNotes opens the footnotes part, or the endnotes part, the first
+	// time the text refers to a note of that kind. It returns nil when the
+	// document has no such part. When OpenNotes is nil, references to notes
+	// are passed over.
+	OpenNotes func(endnotes bool) (*NotesPart, error)
 }
 
 // field is a field that has begun and not ended. Between its begin and its
@@ -110,9 +119,15 @@ type walker struct {
 	// carry is the content of a paragraph that runs on into the next: one
 	// whose paragraph mark is a tracked deletion, or a drop cap.
 	carry []model.Inline
+	// pending is the notes that the paragraph being read refers to. They
+	// are handed on after it.
+	pending []model.Block
+	notes   noteState
 	// box counts the text boxes being read. Their paragraphs do not open
 	// sections of the document.
 	box int
+	// inNote says that this is the reader of a footnotes or endnotes part.
+	inNote bool
 
 	placeholders int
 	unmapped     map[string]int
@@ -127,18 +142,23 @@ type walker struct {
 // It returns the number of blocks completed. On malformed XML the error
 // matches diag.ErrDamaged and the blocks before the damage have been yielded.
 func Read(x *xmlstream.Reader, cfg Config, yield func(model.Block) bool) (int, error) {
-	if cfg.Styles == nil {
-		cfg.Styles = wml.NoStyles()
-	}
-	w := &walker{x: x, cfg: cfg, yield: yield, unmapped: map[string]int{}, badSchemes: map[string]int{}}
-	w.out = w.top
-	w.lists = newLists(cfg.Numbering, cfg.Styles)
+	w := newWalker(x, cfg)
+	w.yield, w.out = yield, w.top
 	err := w.readBlocks(0)
 	if err == nil && !w.stop {
 		w.flushCarry()
 	}
 	w.report()
 	return w.blocks, err
+}
+
+func newWalker(x *xmlstream.Reader, cfg Config) *walker {
+	if cfg.Styles == nil {
+		cfg.Styles = wml.NoStyles()
+	}
+	w := &walker{x: x, cfg: cfg, unmapped: map[string]int{}, badSchemes: map[string]int{}, notes: newNoteState()}
+	w.lists = newLists(cfg.Numbering, cfg.Styles)
+	return w
 }
 
 // report turns what was counted along the way into warnings.
@@ -159,6 +179,7 @@ func (w *walker) report() {
 		w.cfg.Log.Add(WarnMergedCell, "%d table cells that are merged into the cell above them hold text of their own, which is not shown and was left out", w.mergedText)
 	}
 	w.lists.report(w.cfg.Log)
+	w.reportNotes()
 }
 
 func sortedKeys(m map[string]int) []string {
@@ -232,7 +253,7 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 			if until == 0 {
 				return nil
 			}
-			return diag.Damaged("the document ends inside a text box")
+			return diag.Damaged("the part ends inside a text box or a note")
 		}
 		if err != nil {
 			return err
@@ -434,6 +455,11 @@ type para struct {
 	simple   []int         // depths of the open w:fldSimple elements
 	controls []int         // depths of the open w:sdt elements
 	deleted  []int         // depths of the open w:del and w:moveFrom elements
+	custom   *customMark   // a reference to a note whose mark is being read
+	// afterMark says that the number of the note this paragraph starts was
+	// read last, and what closes it may follow: the bracket of "(1)", the
+	// slash of "1/".
+	afterMark bool
 
 	runDepth int // 0 outside a run
 	runProps wml.RunProps
@@ -468,6 +494,10 @@ func (w *walker) paragraph() error {
 			}
 			if p.runDepth > d {
 				p.runDepth = 0
+				if err := w.endMark(p); err != nil {
+					w.finish(p)
+					return err
+				}
 			}
 			for n := len(p.links); n > 0 && p.links[n-1].depth > d; n = len(p.links) {
 				p.links = p.links[:n-1]
@@ -604,7 +634,20 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 		}
 	case "txbxContent":
 		return w.textBox(p)
-	case "delText", "delInstrText", "rt", "footnoteReference", "endnoteReference", "commentReference":
+	case "footnoteReference":
+		if err := w.reference(p, el, footnote); err != nil {
+			return err
+		}
+		return x.Skip()
+	case "endnoteReference":
+		if err := w.reference(p, el, endnote); err != nil {
+			return err
+		}
+		return x.Skip()
+	case "footnoteRef", "endnoteRef":
+		w.ownMark(p)
+		return x.Skip()
+	case "delText", "delInstrText", "rt", "commentReference", "separator", "continuationSeparator":
 		return x.Skip()
 	}
 	// Everything else is passed through: w:ins, w:moveTo, w:smartTag,
@@ -617,17 +660,17 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 // textBox reads the paragraphs of a text box, which are shown after the
 // paragraph it is anchored in.
 func (w *walker) textBox(p *para) error {
-	out, in, carry := w.out, w.cell, w.carry
+	out, in, carry, pending := w.out, w.cell, w.carry, w.pending
 	w.out = func(b model.Block) bool {
 		p.after = append(p.after, b)
 		return true
 	}
-	w.cell, w.carry = nil, nil
+	w.cell, w.carry, w.pending = nil, nil, nil
 	w.box++
 	err := w.readBlocks(w.x.Depth())
 	w.flushCarry()
 	w.box--
-	w.out, w.cell, w.carry = out, in, carry
+	w.out, w.cell, w.carry, w.pending = out, in, carry, pending
 	return err
 }
 
@@ -732,6 +775,19 @@ func (w *walker) runFormat(p *para) wml.Format {
 func (w *walker) text(p *para, s string, literal bool) {
 	if s == "" || !w.shown(p) {
 		return
+	}
+	if p.custom != nil {
+		// The text is the mark of a note, not text of the paragraph.
+		if p.custom.text.Len() < maxNoteMark {
+			p.custom.text.WriteString(s)
+		}
+		return
+	}
+	if p.afterMark {
+		p.afterMark = false
+		if s = strings.TrimLeft(s, ")]}.:/"); s == "" {
+			return
+		}
 	}
 	f := w.runFormat(p)
 	if !literal {
@@ -949,6 +1005,9 @@ func (w *walker) finish(p *para) {
 		w.endField()
 	}
 	p.simple = nil
+	// Nor a custom mark. Its note is one more thing to read, and if that
+	// fails here the damage that cut the paragraph is what gets reported.
+	_ = w.endMark(p)
 	switch {
 	case p.props.DeletedMark || p.props.DropCap:
 		// The paragraph runs on into the next one.
@@ -959,15 +1018,19 @@ func (w *walker) finish(p *para) {
 	for _, b := range p.after {
 		w.emit(b)
 	}
+	if p.props.SectionEnd && w.box == 0 {
+		w.sectionEnd()
+	}
 }
 
 // flushCarry hands on a paragraph that was waiting to be joined to a next
-// one that never came.
+// one that never came, and the notes it refers to.
 func (w *walker) flushCarry() {
 	if len(w.carry) > 0 {
 		w.block(wml.ParaProps{}, w.carry)
 		w.carry = nil
 	}
+	w.flushNotes()
 }
 
 func (w *walker) block(props wml.ParaProps, inlines []model.Inline) {
@@ -1008,6 +1071,7 @@ func (w *walker) block(props wml.ParaProps, inlines []model.Inline) {
 		b.Kind, b.Level, b.LabelKind = model.ListItem, num.level+1, num.kind
 	}
 	w.emit(b)
+	w.flushNotes()
 }
 
 func titles(hs []heading) []string {
@@ -1036,6 +1100,9 @@ func pathTitle(label string, inlines []model.Inline) string {
 func trim(inlines []model.Inline) []model.Inline {
 	for len(inlines) > 0 {
 		first := &inlines[0]
+		if first.Kind == model.NoteRef {
+			break
+		}
 		if first.Kind == model.Text {
 			first.Text = strings.TrimLeft(first.Text, " \t")
 			if first.Text != "" {
@@ -1046,6 +1113,9 @@ func trim(inlines []model.Inline) []model.Inline {
 	}
 	for len(inlines) > 0 {
 		last := &inlines[len(inlines)-1]
+		if last.Kind == model.NoteRef {
+			break
+		}
 		if last.Kind == model.Text {
 			last.Text = strings.TrimRight(last.Text, " \t")
 			if last.Text != "" {

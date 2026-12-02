@@ -90,6 +90,10 @@ type Document struct {
 	styles *wml.Styles       // nil until the body is first read
 	lists  *wml.Numbering    // the list definitions, read with the styles
 	links  map[string]string // external hyperlink targets by relationship ID
+	// settings says how the notes are numbered. footnotes and endnotes are
+	// the names of the parts that hold them, or empty.
+	settings            wml.Settings
+	footnotes, endnotes string
 }
 
 // OpenFile opens the document at path. Close the Document to release the

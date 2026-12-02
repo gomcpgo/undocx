@@ -295,14 +295,49 @@ func (w *walker) handOn(t *table) {
 		for _, r := range out[repeated:] {
 			for _, c := range r.Cells {
 				for _, b := range c.Blocks {
-					if b.Kind == model.Table || len(b.Inlines) > 0 {
+					if b.Kind == model.Table || b.Kind == model.Note || len(b.Inlines) > 0 {
 						w.emit(b)
 					}
 				}
 			}
 		}
 	default:
+		notes := takeNotes(out, repeated)
 		w.emit(model.Block{Kind: model.Table, Table: &model.TableData{Columns: cols, Rows: out, Continued: t.parts > 0}})
 		t.parts++
+		for _, b := range notes {
+			w.emit(b)
+		}
 	}
 }
+
+// takeNotes takes the notes out of the cells of a table and returns them:
+// a note follows the table its reference is in, since a cell cannot hold
+// one. The first repeated rows are header rows said again, whose notes
+// followed the part of the table before this one.
+func takeNotes(rows []model.Row, repeated int) []model.Block {
+	var notes []model.Block
+	for i, r := range rows {
+		for k := range r.Cells {
+			c := &r.Cells[k]
+			if !slices.ContainsFunc(c.Blocks, isNote) {
+				continue
+			}
+			// The header rows share their blocks with the copies kept
+			// for the next part, so the list is made anew, not changed.
+			kept := make([]model.Block, 0, len(c.Blocks))
+			for _, b := range c.Blocks {
+				switch {
+				case !isNote(b):
+					kept = append(kept, b)
+				case i >= repeated:
+					notes = append(notes, b)
+				}
+			}
+			c.Blocks = kept
+		}
+	}
+	return notes
+}
+
+func isNote(b model.Block) bool { return b.Kind == model.Note }

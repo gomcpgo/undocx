@@ -32,8 +32,9 @@
 //
 // Markdown and Text return the document whole, and WriteMarkdown and
 // WriteText write it out as it is read. Blocks is an iterator over the
-// paragraphs, headings, list items and tables, each with the headings it
-// stands under; a block renders itself with its Text and Markdown methods.
+// paragraphs, headings, list items, tables and notes, each with the headings
+// it stands under; a block renders itself with its Text and Markdown
+// methods.
 //
 //	md, err := doc.Markdown(ctx, undocx.MarkdownOptions{})
 //
@@ -47,7 +48,9 @@
 // The document is read as Word shows it with every tracked change accepted.
 // A list item carries the label Word displays. A table is one block with
 // its rows and cells; in Markdown it is a pipe table, or an HTML table when
-// cells are merged.
+// cells are merged. A footnote or an endnote is a block that follows the
+// block referring to it, under the mark Word shows; in Markdown it is a
+// footnote, [^3].
 //
 // # Errors
 //

@@ -9,14 +9,19 @@ import (
 
 	"github.com/gomcpgo/undocx/internal/body"
 	"github.com/gomcpgo/undocx/internal/model"
+	"github.com/gomcpgo/undocx/internal/opc"
 	"github.com/gomcpgo/undocx/internal/wml"
 )
 
 // Block is one paragraph-level piece of a document: a paragraph, a heading,
-// a list item, the title or a table. Its Text and Markdown methods render it
-// alone, which is what a caller needs to cut a document into chunks on block
-// boundaries.
+// a list item, the title, a table, or a footnote or endnote. Its Text and
+// Markdown methods render it alone, which is what a caller needs to cut a
+// document into chunks on block boundaries.
 type Block = model.Block
+
+// NoteData is the content of a Note block: a footnote or an endnote, with
+// the name the text refers to it by.
+type NoteData = model.NoteData
 
 // TableData is the content of a Table block: its rows, with each cell placed
 // on the grid of columns. To cut a long table into chunks, make a Block of
@@ -34,7 +39,7 @@ type Cell = model.Cell
 type BlockKind = model.BlockKind
 
 // Inline is a piece of a block's content: a run of text with one set of
-// formatting, or a line break.
+// formatting, a line break, or a reference to a footnote or endnote.
 type Inline = model.Inline
 
 // InlineKind says what an Inline is.
@@ -57,6 +62,9 @@ const (
 	ListItem = model.ListItem
 	// Table is a table. Block.Table holds its rows and cells.
 	Table = model.Table
+	// Note is a footnote or an endnote. It follows the block whose text
+	// refers to it. Block.Label is its mark and Block.Note its content.
+	Note = model.Note
 
 	// LabelText is a label Markdown has no list syntax for, such as "4.2",
 	// "(b)" or "Article VII". It is written as text at the start of the
@@ -72,6 +80,9 @@ const (
 	Text = model.Text
 	// Break is a line break inside a paragraph.
 	Break = model.Break
+	// NoteRef is the place in the text where a footnote or an endnote is
+	// referred to. Inline.Note names the note.
+	NoteRef = model.NoteRef
 )
 
 // More warning codes, for problems met while reading the text.
@@ -108,6 +119,18 @@ const (
 	// hold text of their own. Word shows only the text of the first cell
 	// of a merged group, so the rest was left out.
 	WarnMergedCell = body.WarnMergedCell
+	// WarnNotes: the footnotes or the endnotes could not be read in full,
+	// or the text refers to notes that the document does not have. Those
+	// references were left out.
+	WarnNotes = body.WarnNotes
+	// WarnNoteMarks: the document numbers its notes anew on each page.
+	// Where its pages end is not known, so the notes were numbered through
+	// the document, and their marks are not the ones Word shows.
+	WarnNoteMarks = body.WarnNoteMarks
+	// WarnSettings: the settings part could not be read in full. Notes are
+	// then numbered the way Word numbers them when nothing else is asked
+	// for: footnotes 1, 2, 3 and endnotes i, ii, iii.
+	WarnSettings = "settings"
 )
 
 // ReadOptions says what of a document to read. The zero value reads the
@@ -140,10 +163,14 @@ const (
 	relStyles    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
 	relNumbering = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
 	relHyperlink = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+	relSettings  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
+	relFootnotes = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
+	relEndnotes  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
 )
 
 // prepare loads what reading the body needs: the styles, the list
-// definitions and the targets of the links. It does so once.
+// definitions, the settings and the targets of the links. It does so once.
+// The footnotes and endnotes are not read here, only found.
 func (d *Document) prepare(ctx context.Context) error {
 	if d.styles != nil {
 		return nil
@@ -156,15 +183,28 @@ func (d *Document) prepare(ctx context.Context) error {
 		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", d.main, err)
 	}
 	links := map[string]string{}
-	stylesPart, numberingPart := "", ""
+	stylesPart, numberingPart, settingsPart := "", "", ""
+	first := func(part *string, r opc.Relationship) {
+		if !r.External && *part == "" && d.pkg.Has(r.Part) {
+			*part = r.Part
+		}
+	}
 	for _, r := range rels {
-		switch {
-		case r.Type == relHyperlink && r.External:
-			links[r.ID] = r.Target
-		case r.Type == relStyles && !r.External && stylesPart == "" && d.pkg.Has(r.Part):
-			stylesPart = r.Part
-		case r.Type == relNumbering && !r.External && numberingPart == "" && d.pkg.Has(r.Part):
-			numberingPart = r.Part
+		switch r.Type {
+		case relHyperlink:
+			if r.External {
+				links[r.ID] = r.Target
+			}
+		case relStyles:
+			first(&stylesPart, r)
+		case relNumbering:
+			first(&numberingPart, r)
+		case relSettings:
+			first(&settingsPart, r)
+		case relFootnotes:
+			first(&d.footnotes, r)
+		case relEndnotes:
+			first(&d.endnotes, r)
 		}
 	}
 	styles := wml.NoStyles()
@@ -195,8 +235,57 @@ func (d *Document) prepare(ctx context.Context) error {
 			d.log.Add(WarnNumbering, "the numbering could not be read in full, and some list labels may be missing: %v", err)
 		}
 	}
-	d.styles, d.lists, d.links = styles, numbering, links
+	settings := wml.NoSettings()
+	if settingsPart != "" {
+		x, c, err := d.pkg.XML(ctx, settingsPart, nil)
+		if err == nil {
+			settings, err = wml.ReadSettings(x)
+			c.Close()
+		}
+		if err != nil {
+			if stop(err) {
+				return err
+			}
+			d.log.Add(WarnSettings, "the settings could not be read in full: %v", err)
+		}
+	}
+	d.styles, d.lists, d.links, d.settings = styles, numbering, links, settings
 	return nil
+}
+
+// openNotes opens the footnotes part or the endnotes part for the reader of
+// the body, with the targets of its links. It returns nil when the document
+// has no such part, or when the part cannot be opened, which is a warning.
+func (d *Document) openNotes(ctx context.Context, endnotes bool) (*body.NotesPart, error) {
+	part, what := d.footnotes, "footnotes"
+	if endnotes {
+		part, what = d.endnotes, "endnotes"
+	}
+	if part == "" {
+		return nil, nil
+	}
+	rels, err := d.pkg.Relationships(ctx, part)
+	if err != nil {
+		if stop(err) {
+			return nil, err
+		}
+		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", part, err)
+	}
+	links := map[string]string{}
+	for _, r := range rels {
+		if r.Type == relHyperlink && r.External {
+			links[r.ID] = r.Target
+		}
+	}
+	x, c, err := d.pkg.XML(ctx, part, body.Understood)
+	if err != nil {
+		if stop(err) {
+			return nil, err
+		}
+		d.log.Add(WarnNotes, "the %s could not be read: %v", what, err)
+		return nil, nil
+	}
+	return &body.NotesPart{X: x, Links: links, Close: func() { c.Close() }}, nil
 }
 
 // Blocks returns an iterator over the blocks of the document, in reading
@@ -208,6 +297,11 @@ func (d *Document) prepare(ctx context.Context) error {
 // whose rows have one cell each is a frame around text, not a table, and its
 // paragraphs come as blocks of their own. A table of several thousand rows
 // comes as several Table blocks; see TableData.Continued.
+//
+// A footnote or an endnote is a block of its own, of kind Note, and comes
+// straight after the block whose text refers to it: after the paragraph, or
+// after the table when the reference is in a cell. The reference is an
+// Inline of kind NoteRef.
 //
 // The iterator yields a non-nil error, and stops, when the context is
 // cancelled, when a limit is exceeded, or when the document is damaged from
@@ -226,7 +320,13 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 		}
 		defer c.Close()
 		stopped := false
-		n, err := body.Read(x, body.Config{Styles: d.styles, Numbering: d.lists, Links: d.links, Log: d.log, TOC: opts.TOC, Placeholders: opts.Placeholders}, func(b model.Block) bool {
+		cfg := body.Config{
+			Styles: d.styles, Numbering: d.lists, Links: d.links, Log: d.log,
+			TOC: opts.TOC, Placeholders: opts.Placeholders,
+			Footnotes: d.settings.Footnotes, Endnotes: d.settings.Endnotes,
+			OpenNotes: func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) },
+		}
+		n, err := body.Read(x, cfg, func(b model.Block) bool {
 			if !yield(b, nil) {
 				stopped = true
 			}
@@ -248,8 +348,23 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 // the items of a list are written on consecutive lines. A table is a pipe
 // table, or an HTML table when it has merged cells, a table inside a cell or
 // more than one header row.
+//
+// A footnote or an endnote is written as a Markdown footnote, after the
+// block that refers to it and not at the end of the document, so that a
+// part of the output cut out on its own still has its notes. Inside a
+// nested list the note waits until the list is back at the margin, because
+// Markdown takes a footnote only there.
 func (d *Document) WriteMarkdown(ctx context.Context, w io.Writer, opts MarkdownOptions) error {
+	const cut = "\n<!-- The document continues. This output was cut short at the size asked for. -->\n"
 	written := 0
+	fits := func(md string) bool {
+		return opts.MaxBytes <= 0 || written+len(md)+1 <= opts.MaxBytes
+	}
+	put := func(md string) error {
+		n, err := io.WriteString(w, md+"\n")
+		written += n
+		return err
+	}
 	var mw model.MarkdownWriter
 	for b, err := range d.Blocks(ctx, opts.ReadOptions) {
 		if err != nil {
@@ -262,28 +377,39 @@ func (d *Document) WriteMarkdown(ctx context.Context, w io.Writer, opts Markdown
 		if written > 0 {
 			md = md[1:] // the newline that ends the block before is written already
 		}
-		if opts.MaxBytes > 0 && written+len(md)+1 > opts.MaxBytes {
+		if !fits(md) {
 			if written == 0 {
 				// Not even the first block fits: cut it.
 				md = strings.ToValidUTF8(strings.TrimLeft(md, "\n")[:min(len(md), opts.MaxBytes)], "")
 				if _, err := io.WriteString(w, md+"\n"); err != nil {
 					return err
 				}
+			} else if notes := mw.End(); notes != "" && fits(notes[1:]) {
+				// The notes of what was written, if there is room.
+				if err := put(notes[1:]); err != nil {
+					return err
+				}
 			}
-			_, err := io.WriteString(w, "\n<!-- The document continues. This output was cut short at the size asked for. -->\n")
+			_, err := io.WriteString(w, cut)
 			return err
 		}
-		n, err := io.WriteString(w, md+"\n")
-		written += n
-		if err != nil {
+		if err := put(md); err != nil {
 			return err
 		}
+	}
+	// The notes of a list that the document ends with.
+	if notes := mw.End(); notes != "" {
+		if !fits(notes[1:]) {
+			_, err := io.WriteString(w, cut)
+			return err
+		}
+		return put(notes[1:])
 	}
 	return nil
 }
 
 // Markdown returns the document as Markdown: headings, paragraphs, lists,
-// tables, inline formatting and links. On an error it returns what was
+// tables, footnotes and endnotes, inline formatting and links. On an error it returns what was
 // converted before it.
 func (d *Document) Markdown(ctx context.Context, opts MarkdownOptions) (string, error) {
 	var sb strings.Builder
@@ -294,13 +420,19 @@ func (d *Document) Markdown(ctx context.Context, opts MarkdownOptions) (string, 
 // WriteText writes the document to w as plain text, one block per line. A
 // line break inside a paragraph is a line end too. A list item starts with
 // its label, and is indented by two spaces for each level below the first.
-// A table is one line for each row, with a tab between cells.
+// A table is one line for each row, with a tab between cells. A footnote or
+// an endnote is a line after the block that refers to it: its mark, then its
+// text. The mark is left out of the text that refers to it.
 func (d *Document) WriteText(ctx context.Context, w io.Writer, opts ReadOptions) error {
 	for b, err := range d.Blocks(ctx, opts) {
 		if err != nil {
 			return err
 		}
 		line := b.Text()
+		if line == "" {
+			// A paragraph that holds only the mark of a note.
+			continue
+		}
 		if b.Kind == ListItem && b.Level > 1 {
 			pad := strings.Repeat("  ", b.Level-1)
 			line = pad + strings.ReplaceAll(line, "\n", "\n"+pad)

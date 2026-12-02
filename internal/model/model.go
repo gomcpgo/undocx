@@ -24,6 +24,10 @@ const (
 	// Table is a table. Block.Table holds its rows and cells, and
 	// Block.Inlines is empty.
 	Table
+	// Note is a footnote or an endnote. It follows the block whose text
+	// refers to it. Block.Label is its mark, Block.Note holds its content,
+	// and Block.Inlines is empty.
+	Note
 )
 
 func (k BlockKind) String() string {
@@ -36,12 +40,14 @@ func (k BlockKind) String() string {
 		return "list item"
 	case Table:
 		return "table"
+	case Note:
+		return "note"
 	}
 	return "paragraph"
 }
 
 // Block is one paragraph-level piece of the document: a paragraph of some
-// kind, or a table.
+// kind, a table, or a footnote or endnote.
 type Block struct {
 	Kind BlockKind
 	// Level is the rank of a heading, from 1 for the highest to 9. It is
@@ -55,8 +61,12 @@ type Block struct {
 	// through their style. It is empty for a paragraph that is not
 	// numbered, and for a list level that shows no label.
 	//
-	// Text and Markdown write the label in front of the content, and a
-	// heading path includes it. Inlines does not hold it.
+	// For a note it is the mark that Word shows in the text and in front of
+	// the note: "3", "iv", "*".
+	//
+	// Text writes the label in front of the content, and so does Markdown
+	// for everything but a note. A heading path includes it. Inlines does
+	// not hold it.
 	Label string
 	// LabelKind says how Markdown writes the label of a list item.
 	LabelKind LabelKind
@@ -71,10 +81,29 @@ type Block struct {
 	// has no path of its own; it stands where its table stands.
 	Path []string
 	// Inlines is the content of the block, in reading order. A table has
-	// none.
+	// none, and neither has a note.
 	Inlines []Inline
 	// Table is the rows of a Table block, and nil for any other kind.
 	Table *TableData
+	// Note is the content of a Note block, and nil for any other kind.
+	Note *NoteData
+}
+
+// NoteData is the content of a Note block: a footnote or an endnote.
+type NoteData struct {
+	// Name is what the note is called in Markdown: the text refers to it as
+	// [^Name]. It is the mark of the note, Block.Label, wherever that is
+	// enough to tell the notes of a document apart. Where two notes have
+	// the same mark, as when footnotes and endnotes are both numbered 1, 2,
+	// 3, the later one has a number added: "1-2". It has no white space and
+	// none of the characters ^, [ and ].
+	Name string
+	// Endnote reports that the note is an endnote, which Word shows at the
+	// end of the document or of a section. Otherwise it is a footnote.
+	Endnote bool
+	// Blocks is the content of the note: paragraphs, list items and tables.
+	// A heading in a note is a paragraph.
+	Blocks []Block
 }
 
 // TableData is the content of a Table block: its rows, each cell placed on
@@ -144,6 +173,12 @@ const (
 	Text InlineKind = iota
 	// Break is a line break inside a paragraph.
 	Break
+	// NoteRef is the place in the text where a footnote or an endnote is
+	// referred to. Inline.Note names the note, and Inline.Text is the mark
+	// Word shows there. The note itself is the Note block that follows the
+	// block this one is in; a note referred to in a table follows the
+	// table.
+	NoteRef
 )
 
 // Inline is a piece of a block's content.
@@ -151,7 +186,8 @@ type Inline struct {
 	Kind InlineKind
 	// Text is the text of a Text inline. Adjacent runs with the same
 	// formatting are joined, so the way Word happened to split a sentence
-	// into runs does not show.
+	// into runs does not show. For a NoteRef it is the mark of the note,
+	// which is not part of the text of the block.
 	Text string
 
 	Bold   bool
@@ -167,6 +203,10 @@ type Inline struct {
 	// telephone addresses are kept; a link of any other kind is reported
 	// as a warning and its text left plain.
 	Link string
+
+	// Note is the name of the note a NoteRef refers to: the NoteData.Name
+	// of its Note block.
+	Note string
 }
 
 // sameFormat reports whether two inlines can be joined into one.
@@ -191,7 +231,7 @@ func Append(list []Inline, in Inline) []Inline {
 }
 
 // PlainText returns the text of the inlines without formatting, with a
-// newline for each line break.
+// newline for each line break. The mark of a note is not part of it.
 func PlainText(inlines []Inline) string {
 	var sb strings.Builder
 	for _, in := range inlines {
@@ -205,10 +245,11 @@ func PlainText(inlines []Inline) string {
 	return sb.String()
 }
 
-// Empty reports whether the inlines hold nothing but white space.
+// Empty reports whether the inlines hold nothing but white space. A
+// reference to a note is something.
 func Empty(inlines []Inline) bool {
 	for _, in := range inlines {
-		if in.Kind == Text && strings.TrimSpace(in.Text) != "" {
+		if in.Kind == NoteRef || in.Kind == Text && strings.TrimSpace(in.Text) != "" {
 			return false
 		}
 	}
