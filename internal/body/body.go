@@ -79,6 +79,10 @@ type Config struct {
 	// document has no such part. When OpenNotes is nil, references to notes
 	// are passed over.
 	OpenNotes func(endnotes bool) (*NotesPart, error)
+	// OpenComments opens the comments part, the first time the text has a
+	// comment. It returns nil when the document has no such part. When
+	// OpenComments is nil, comments are left out.
+	OpenComments func() (*CommentsPart, error)
 }
 
 // field is a field that has begun and not ended. Between its begin and its
@@ -128,6 +132,16 @@ type walker struct {
 	box int
 	// inNote says that this is the reader of a footnotes or endnotes part.
 	inNote bool
+	// comments is the comments of the document, or nil when they are left
+	// out, and ranges the IDs of the comments that the text being read is
+	// about.
+	comments *commentState
+	ranges   []*openRange
+	// pos counts the characters read while a comment was open, to tell
+	// whether two comments are about the same text.
+	pos int
+	// paraIDs collects the IDs of the paragraphs read, in a comments part.
+	paraIDs *[]string
 
 	placeholders int
 	unmapped     map[string]int
@@ -158,6 +172,9 @@ func newWalker(x *xmlstream.Reader, cfg Config) *walker {
 	}
 	w := &walker{x: x, cfg: cfg, unmapped: map[string]int{}, badSchemes: map[string]int{}, notes: newNoteState()}
 	w.lists = newLists(cfg.Numbering, cfg.Styles)
+	if cfg.OpenComments != nil {
+		w.comments = &commentState{}
+	}
 	return w
 }
 
@@ -180,6 +197,7 @@ func (w *walker) report() {
 	}
 	w.lists.report(w.cfg.Log)
 	w.reportNotes()
+	w.reportComments()
 }
 
 func sortedKeys(m map[string]int) []string {
@@ -279,6 +297,11 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 			}
 			switch el.Name.Local {
 			case "p":
+				if w.paraIDs != nil {
+					if id := wml.Attr(el, "paraId"); id != "" {
+						*w.paraIDs = append(*w.paraIDs, id)
+					}
+				}
 				if muted != 0 {
 					err = w.x.Skip()
 				} else {
@@ -384,6 +407,14 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 					return err
 				}
 				t.widths = widths
+			case "commentRangeStart":
+				// A comment may begin and end between paragraphs, or between
+				// the rows of a table.
+				if err := w.rangeStart(el); err != nil {
+					return err
+				}
+			case "commentRangeEnd":
+				w.rangeEnd(strings.TrimSpace(wml.Attr(el, "id")))
 			case "sectPr", "tblPr", "tblPrEx":
 				if err := w.x.Skip(); err != nil {
 					return err
@@ -562,7 +593,8 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 		return x.Skip()
 	case "br", "cr":
 		if w.shown(p) {
-			p.inlines = append(p.inlines, model.Inline{Kind: model.Break})
+			p.inlines = append(p.inlines, model.Inline{Kind: model.Break, Commented: w.commented()})
+			w.feed(" ")
 		}
 		return x.Skip()
 	case "noBreakHyphen":
@@ -647,7 +679,20 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 	case "footnoteRef", "endnoteRef":
 		w.ownMark(p)
 		return x.Skip()
-	case "delText", "delInstrText", "rt", "commentReference", "separator", "continuationSeparator":
+	case "commentRangeStart":
+		if err := w.rangeStart(el); err != nil {
+			return err
+		}
+		return x.Skip()
+	case "commentRangeEnd":
+		w.rangeEnd(strings.TrimSpace(wml.Attr(el, "id")))
+		return x.Skip()
+	case "commentReference":
+		if err := w.commentRef(p, el); err != nil {
+			return err
+		}
+		return x.Skip()
+	case "delText", "delInstrText", "rt", "annotationRef", "separator", "continuationSeparator":
 		return x.Skip()
 	}
 	// Everything else is passed through: w:ins, w:moveTo, w:smartTag,
@@ -796,6 +841,7 @@ func (w *walker) text(p *para, s string, literal bool) {
 		}
 		s = clean(s)
 	}
+	w.feed(s)
 	in := model.Inline{
 		Text:        s,
 		Bold:        f.Bold,
@@ -805,6 +851,7 @@ func (w *walker) text(p *para, s string, literal bool) {
 		Superscript: f.Vert == wml.VertSuperscript,
 		Subscript:   f.Vert == wml.VertSubscript,
 		Link:        w.link(p),
+		Commented:   w.commented(),
 	}
 	p.inlines = model.Append(p.inlines, in)
 }
@@ -1008,6 +1055,8 @@ func (w *walker) finish(p *para) {
 	// Nor a custom mark. Its note is one more thing to read, and if that
 	// fails here the damage that cut the paragraph is what gets reported.
 	_ = w.endMark(p)
+	// The text a comment is about may go on in the next paragraph.
+	w.feed(" ")
 	switch {
 	case p.props.DeletedMark || p.props.DropCap:
 		// The paragraph runs on into the next one.
@@ -1096,33 +1145,62 @@ func pathTitle(label string, inlines []model.Inline) string {
 }
 
 // trim removes white space and line breaks from the two ends of a
-// paragraph.
+// paragraph. A comment at either end stays, and the white space between it
+// and the text goes.
 func trim(inlines []model.Inline) []model.Inline {
-	for len(inlines) > 0 {
-		first := &inlines[0]
-		if first.Kind == model.NoteRef {
+	// solid reports whether an inline is something to keep at an end: a
+	// reference to a note, or text that is more than white space.
+	solid := func(in *model.Inline) bool {
+		return in.Kind == model.NoteRef || in.Kind == model.Text && strings.Trim(in.Text, " \t") != ""
+	}
+	first, last := -1, -1
+	for i := range inlines {
+		if solid(&inlines[i]) {
+			first = i
 			break
 		}
-		if first.Kind == model.Text {
-			first.Text = strings.TrimLeft(first.Text, " \t")
-			if first.Text != "" {
-				break
-			}
-		}
-		inlines = inlines[1:]
 	}
-	for len(inlines) > 0 {
-		last := &inlines[len(inlines)-1]
-		if last.Kind == model.NoteRef {
+	for i := len(inlines) - 1; i >= first && first >= 0; i-- {
+		if solid(&inlines[i]) {
+			last = i
 			break
 		}
-		if last.Kind == model.Text {
-			last.Text = strings.TrimRight(last.Text, " \t")
-			if last.Text != "" {
-				break
+	}
+	if first >= 0 {
+		if in := &inlines[first]; in.Kind == model.Text {
+			in.Text = strings.TrimLeft(in.Text, " \t")
+		}
+		if in := &inlines[last]; in.Kind == model.Text {
+			in.Text = strings.TrimRight(in.Text, " \t")
+		}
+	}
+	// Without a comment outside them, the inlines from first to last are the
+	// result as they stand.
+	comment := func(part []model.Inline) bool {
+		for i := range part {
+			if part[i].Kind == model.Comment {
+				return true
 			}
 		}
-		inlines = inlines[:len(inlines)-1]
+		return false
 	}
-	return inlines
+	outside := false
+	if first < 0 {
+		outside = comment(inlines)
+	} else {
+		outside = comment(inlines[:first]) || comment(inlines[last+1:])
+	}
+	if !outside {
+		if first < 0 {
+			return nil
+		}
+		return inlines[first : last+1]
+	}
+	out := inlines[:0]
+	for i, in := range inlines {
+		if in.Kind == model.Comment || first >= 0 && i >= first && i <= last {
+			out = append(out, in)
+		}
+	}
+	return out
 }

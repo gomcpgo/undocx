@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gomcpgo/undocx/internal/wml"
 )
 
 // Info is a document's metadata: what kind of file it is, and the properties
@@ -198,25 +200,12 @@ func count(s string) int {
 	return n
 }
 
-// The forms of date and time that the W3C date and time format allows, and
-// that programs are seen to write.
-var timeLayouts = []string{
-	time.RFC3339Nano,
-	"2006-01-02T15:04:05.999999999",
-	"2006-01-02T15:04Z07:00",
-	"2006-01-02T15:04",
-	"2006-01-02",
-	"2006-01",
-	"2006",
-}
-
 // parseTime parses a property date, giving the zero time for anything it
 // does not recognise. A time without a zone is taken as UTC.
 func parseTime(s string) time.Time {
-	for _, layout := range timeLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t.UTC()
-		}
+	t := wml.ParseTime(s)
+	if t.IsZero() {
+		return time.Time{}
 	}
-	return time.Time{}
+	return t.UTC()
 }

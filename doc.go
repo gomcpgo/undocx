@@ -52,6 +52,13 @@
 // block referring to it, under the mark Word shows; in Markdown it is a
 // footnote, [^3].
 //
+// A reviewer's comment is part of the block it is about, where Word anchors
+// it. In Markdown it is CriticMarkup: the text is highlighted and the
+// comment follows, {==the text==}{>>Ann Lee, 2026-02-01: the comment<<}.
+// ReadOptions.OmitComments leaves comments out. Review reports whether a
+// document has comments, and whether it has tracked changes that nobody has
+// accepted or rejected.
+//
 // # Errors
 //
 // Errors that a caller can act on have a fixed identity:

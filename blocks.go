@@ -23,6 +23,10 @@ type Block = model.Block
 // the name the text refers to it by.
 type NoteData = model.NoteData
 
+// CommentData is a comment that someone attached to the text, with the
+// replies to it. It is the content of an Inline of kind Comment.
+type CommentData = model.CommentData
+
 // TableData is the content of a Table block: its rows, with each cell placed
 // on the grid of columns. To cut a long table into chunks, make a Block of
 // kind Table from some of its rows and render that.
@@ -39,7 +43,8 @@ type Cell = model.Cell
 type BlockKind = model.BlockKind
 
 // Inline is a piece of a block's content: a run of text with one set of
-// formatting, a line break, or a reference to a footnote or endnote.
+// formatting, a line break, a reference to a footnote or endnote, or a
+// comment on the text before it.
 type Inline = model.Inline
 
 // InlineKind says what an Inline is.
@@ -83,6 +88,9 @@ const (
 	// NoteRef is the place in the text where a footnote or an endnote is
 	// referred to. Inline.Note names the note.
 	NoteRef = model.NoteRef
+	// Comment is a comment on the text, with the replies to it, at the end
+	// of the text it is about. Inline.Comment holds it.
+	Comment = model.Comment
 )
 
 // More warning codes, for problems met while reading the text.
@@ -131,6 +139,13 @@ const (
 	// then numbered the way Word numbers them when nothing else is asked
 	// for: footnotes 1, 2, 3 and endnotes i, ii, iii.
 	WarnSettings = "settings"
+	// WarnComments: the comments could not be read in full, or some were
+	// left out: the text refers to comments that the document does not
+	// have, or comments are attached to text that is deleted or hidden.
+	WarnComments = body.WarnComments
+	// WarnReview: a part could not be read to its end while Review was
+	// looking for comments and tracked changes.
+	WarnReview = "review"
 )
 
 // ReadOptions says what of a document to read. The zero value reads the
@@ -148,6 +163,10 @@ type ReadOptions struct {
 	// consist of little else: read it with Placeholders set to see what it
 	// asks for.
 	Placeholders bool
+	// OmitComments leaves out the comments that reviewers attached to the
+	// text. They are kept by default, each where Word anchors it, because a
+	// draft is often passed on for the sake of its comments.
+	OmitComments bool
 }
 
 // MarkdownOptions configures Markdown and WriteMarkdown.
@@ -166,11 +185,18 @@ const (
 	relSettings  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
 	relFootnotes = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
 	relEndnotes  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
+	relComments  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+	relHeader    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+	relFooter    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+	// The part that says which comments are replies and which are resolved
+	// is an addition of Word 2013 ([MS-DOCX] 2.1.2).
+	relCommentsEx = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
 )
 
 // prepare loads what reading the body needs: the styles, the list
 // definitions, the settings and the targets of the links. It does so once.
-// The footnotes and endnotes are not read here, only found.
+// The footnotes, the endnotes and the comments are not read here, only
+// found.
 func (d *Document) prepare(ctx context.Context) error {
 	if d.styles != nil {
 		return nil
@@ -205,6 +231,14 @@ func (d *Document) prepare(ctx context.Context) error {
 			first(&d.footnotes, r)
 		case relEndnotes:
 			first(&d.endnotes, r)
+		case relComments:
+			first(&d.comments, r)
+		case relCommentsEx:
+			first(&d.commentsEx, r)
+		case relHeader, relFooter:
+			if !r.External && d.pkg.Has(r.Part) {
+				d.margins = append(d.margins, r.Part)
+			}
 		}
 	}
 	styles := wml.NoStyles()
@@ -288,6 +322,52 @@ func (d *Document) openNotes(ctx context.Context, endnotes bool) (*body.NotesPar
 	return &body.NotesPart{X: x, Links: links, Close: func() { c.Close() }}, nil
 }
 
+// openComments opens the comments part for the reader of the body, with the
+// targets of its links and with what the extended comments part says about
+// replies. It returns nil when the document has no comments part, or when
+// the part cannot be opened, which is a warning.
+func (d *Document) openComments(ctx context.Context) (*body.CommentsPart, error) {
+	if d.comments == "" {
+		return nil, nil
+	}
+	rels, err := d.pkg.Relationships(ctx, d.comments)
+	if err != nil {
+		if stop(err) {
+			return nil, err
+		}
+		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", d.comments, err)
+	}
+	links := map[string]string{}
+	for _, r := range rels {
+		if r.Type == relHyperlink && r.External {
+			links[r.ID] = r.Target
+		}
+	}
+	var threads []wml.CommentEx
+	if d.commentsEx != "" {
+		x, c, err := d.pkg.XML(ctx, d.commentsEx, nil)
+		if err == nil {
+			threads, err = wml.ReadCommentsEx(x)
+			c.Close()
+		}
+		if err != nil {
+			if stop(err) {
+				return nil, err
+			}
+			d.log.Add(WarnComments, "which comments are replies, and which are resolved, could not be read in full: %v", err)
+		}
+	}
+	x, c, err := d.pkg.XML(ctx, d.comments, body.Understood)
+	if err != nil {
+		if stop(err) {
+			return nil, err
+		}
+		d.log.Add(WarnComments, "the comments could not be read: %v", err)
+		return nil, nil
+	}
+	return &body.CommentsPart{X: x, Links: links, Threads: threads, Close: func() { c.Close() }}, nil
+}
+
 // Blocks returns an iterator over the blocks of the document, in reading
 // order. The document is read as the iteration goes, a paragraph or a table
 // at a time, so memory does not grow with its length and stopping early costs
@@ -302,6 +382,10 @@ func (d *Document) openNotes(ctx context.Context, endnotes bool) (*body.NotesPar
 // straight after the block whose text refers to it: after the paragraph, or
 // after the table when the reference is in a cell. The reference is an
 // Inline of kind NoteRef.
+//
+// A comment is not a block. It is an Inline of kind Comment in the block
+// whose text it is about, at the end of that text, and the text has
+// Inline.Commented set. ReadOptions.OmitComments leaves comments out.
 //
 // The iterator yields a non-nil error, and stops, when the context is
 // cancelled, when a limit is exceeded, or when the document is damaged from
@@ -325,6 +409,9 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 			TOC: opts.TOC, Placeholders: opts.Placeholders,
 			Footnotes: d.settings.Footnotes, Endnotes: d.settings.Endnotes,
 			OpenNotes: func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) },
+		}
+		if !opts.OmitComments {
+			cfg.OpenComments = func() (*body.CommentsPart, error) { return d.openComments(ctx) }
 		}
 		n, err := body.Read(x, cfg, func(b model.Block) bool {
 			if !yield(b, nil) {
@@ -354,6 +441,10 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 // part of the output cut out on its own still has its notes. Inside a
 // nested list the note waits until the list is back at the margin, because
 // Markdown takes a footnote only there.
+//
+// A comment is written in CriticMarkup where Word anchors it, with the text
+// it is about highlighted: "{==the text==}{>>Ann Lee, 2026-02-01: the
+// comment<<}". See Block.Markdown.
 func (d *Document) WriteMarkdown(ctx context.Context, w io.Writer, opts MarkdownOptions) error {
 	const cut = "\n<!-- The document continues. This output was cut short at the size asked for. -->\n"
 	written := 0
@@ -409,8 +500,8 @@ func (d *Document) WriteMarkdown(ctx context.Context, w io.Writer, opts Markdown
 }
 
 // Markdown returns the document as Markdown: headings, paragraphs, lists,
-// tables, footnotes and endnotes, inline formatting and links. On an error it returns what was
-// converted before it.
+// tables, footnotes and endnotes, comments, inline formatting and links. On
+// an error it returns what was converted before it.
 func (d *Document) Markdown(ctx context.Context, opts MarkdownOptions) (string, error) {
 	var sb strings.Builder
 	err := d.WriteMarkdown(ctx, &sb, opts)
@@ -422,7 +513,9 @@ func (d *Document) Markdown(ctx context.Context, opts MarkdownOptions) (string, 
 // its label, and is indented by two spaces for each level below the first.
 // A table is one line for each row, with a tab between cells. A footnote or
 // an endnote is a line after the block that refers to it: its mark, then its
-// text. The mark is left out of the text that refers to it.
+// text. The mark is left out of the text that refers to it. A comment is a
+// line in square brackets after the block it is attached to, with a line for
+// each reply; see Block.Text.
 func (d *Document) WriteText(ctx context.Context, w io.Writer, opts ReadOptions) error {
 	for b, err := range d.Blocks(ctx, opts) {
 		if err != nil {

@@ -3,7 +3,6 @@ package body
 import (
 	"encoding/xml"
 	"errors"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,7 +159,7 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 	if prior, again := n.seen[key]; again && ok {
 		// A note referred to a second time is not written twice: the
 		// reference names the note that is there.
-		p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: prior.name})
+		p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: prior.name, Commented: w.commented()})
 		return nil
 	}
 	if !ok {
@@ -186,7 +185,7 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 	}
 	name := n.name(mark)
 	n.seen[key] = noteMark{mark, name}
-	p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: name})
+	p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: name, Commented: w.commented()})
 	w.pending = append(w.pending, model.Block{
 		Kind:  model.Note,
 		Label: mark,
@@ -316,6 +315,8 @@ func (w *walker) notePart(kind noteKind) (map[int][]model.Block, error) {
 	child := newWalker(part.X, cfg)
 	// A heading in a note is not a section of the document.
 	child.box, child.inNote = 1, true
+	// A comment may be attached to the text of a note.
+	child.comments = w.comments
 	notes, err := child.readNotes(kind)
 	w.merge(child)
 	n.parts[kind] = notes
@@ -332,46 +333,21 @@ func (w *walker) notePart(kind noteKind) (map[int][]model.Block, error) {
 // by its ID. On an error it returns the notes read before it.
 func (w *walker) readNotes(kind noteKind) (map[int][]model.Block, error) {
 	notes := map[int][]model.Block{}
-	var blocks []model.Block
-	w.out = func(b model.Block) bool {
-		blocks = append(blocks, b)
-		return true
-	}
-	for {
-		tok, err := w.x.Token()
-		if err == io.EOF {
-			return notes, nil
-		}
-		if err != nil {
-			return notes, err
-		}
-		el, ok := tok.(xml.StartElement)
-		if !ok || w.x.Depth() == 1 {
-			continue
-		}
-		// What is read here is a child of the root: a note, with all that
-		// is in it, or something to pass over.
-		id, idErr := strconv.Atoi(strings.TrimSpace(wml.Attr(el, "id")))
+	id := 0
+	err := w.stories(kind.String(), func(el xml.StartElement) bool {
+		n, err := strconv.Atoi(strings.TrimSpace(wml.Attr(el, "id")))
 		typ := wml.Attr(el, "type")
-		_, twice := notes[id]
-		if el.Name.Space != wml.NS || el.Name.Local != kind.String() || idErr != nil || twice || (typ != "" && typ != "normal") {
-			// The rules drawn above the notes are notes too, of other
-			// types. They hold no text.
-			if err := w.x.Skip(); err != nil {
-				return notes, err
-			}
-			continue
+		// The rules drawn above the notes are notes too, of other types.
+		// They hold no text.
+		if _, twice := notes[n]; err != nil || twice || (typ != "" && typ != "normal") {
+			return false
 		}
-		blocks = nil
-		err = w.readBlocks(w.x.Depth())
-		w.flushCarry()
-		// A field left open in one note does not reach into the next.
-		w.fields, w.overflow = nil, 0
+		id = n
+		return true
+	}, func(blocks []model.Block) {
 		notes[id] = blocks
-		if err != nil {
-			return notes, err
-		}
-	}
+	})
+	return notes, err
 }
 
 // merge adds what another walker counted to what this one did, so that the

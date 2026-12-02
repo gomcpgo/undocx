@@ -23,8 +23,9 @@ internal/opc: the zip archive as a package: parts, content types, relationships
 internal/wml: the styles, the list definitions and the settings, read whole
 internal/body: the main part, read as a stream into blocks, with the list
                counters kept as it goes (internal/numfmt writes the numbers)
-               and each table kept until it ends; the footnotes and endnotes,
-               read whole the first time the text refers to one
+               and each table kept until it ends; the footnotes, the endnotes
+               and the comments, each read whole the first time the text
+               refers to one
   ▼
 internal/model: blocks and inline runs, and their Markdown and plain text
   ▼
@@ -76,7 +77,9 @@ Defaults were set against a corpus of 965 real documents: the largest part is 18
 
 - **`Info` reports what the file says.** Counts of pages and words are whatever the last program saved. Nothing is recounted.
 - **Lenient values.** A revision that is not a number, or a date in no recognised form, is left at zero and is not an error. A time without a zone is taken as UTC.
-- **Flags that need a pass over the document are not in `Info`.** Whether a document has tracked changes cannot be read from its properties. That will come with the body reader.
+- **Whether a document has comments or tracked changes is not in `Info`.** Neither can be read from the properties, and the settings say only whether changes are being tracked now. `Review` reads the document through, the first time it is asked, and remembers the answer. It is a method of its own, with a context and an error, so that `Info` stays free and cannot fail.
+- **A tracked change is any element the standard lists as one** (ECMA-376 17.13.5): text and paragraph marks inserted, deleted and moved, table rows and cells inserted, deleted and merged, and formatting changed. They are looked for in the body, the footnotes, the endnotes, the headers and the footers, and the search stops at the first.
+- **The count of comments is the count of the comments part,** replies included, whether or not each is attached to text that is shown.
 - **The settings part is read for how notes are numbered,** and for nothing else yet. If it cannot be read, notes are numbered the usual way and a warning says so.
 
 ### Reading the body
@@ -218,6 +221,52 @@ Plain text:
 - **The mark is left out of the text that refers to it,** so that the words on either side stay words: "rates rise each year", not "rates rise1 each year", which is what LibreOffice's text export writes. A heading path leaves it out for the same reason.
 - **A note is a line after the block that refers to it:** its mark, a space, its text, with a line for each further paragraph.
 
+### Comments
+
+A comment is part of the block whose text it is about: an inline of its own, where Word anchors the comment. The rules below come from the standard, from Microsoft's notes on the part that Word 2013 added for replies ([MS-DOCX] 2.5.1), and from the 101 corpus documents with comments, read with LibreOffice.
+
+Where a comment stands:
+
+- **A comment is written at its reference** (`w:commentReference`), which Word puts straight after the text the comment is about. It is the content of an `Inline` of kind `Comment`.
+- **The text it is about is marked** (`Inline.Commented`), from `w:commentRangeStart` to `w:commentRangeEnd`, across paragraphs and table cells. These marks may also stand between paragraphs and between the cells of a row. A comment with a reference and no range is attached to a place. A range that is never ended ends at the reference.
+- **Each comment also carries the text it is about** (`CommentData.On`), at most 500 characters of it, and says whether the text of another comment overlaps it (`CommentData.Overlaps`). The marks on the text cannot say which text belongs to which comment where two overlap, and in the corpus 28 of 1,201 ranges begin inside another. Two comments on the very same text do not overlap in this sense, and neither do a comment and its replies. Checked against LibreOffice: 721 of 728 comments are about the same text; the other seven were read, and differ in what LibreOffice adds (the alternative text of a picture, the marks and text of footnotes inside the range).
+- **The comments part is read whole, the first time the text has a comment,** like the notes. A range for a comment the part does not have marks nothing: without the check, a mark with no comment behind it would highlight the rest of the document.
+- **A comment whose reference is in deleted text is left out,** with a warning that counts them, and so is one in a part that is left out, such as a table of contents. Word removes a comment when the deletion of its text is accepted, and the document is read as accepted. The cost: a reviewer's remark on why something was cut is not shown. It will be when changes are shown as marks.
+- **Whether the reference is hidden text says nothing.** Word 2003 and earlier hide the reference mark of every comment (`w:vanish` on its run), and three corpus documents have comments on visible text that would otherwise be lost. Text that is hidden or deleted inside a range is still not marked.
+- **A comment on the text of a footnote is in the footnote.** A comment has no notes and no comments of its own.
+- **A comment on an empty cell does not make a table of a frame.** Whether a table is a table depends on which cells hold text, and a comment is not text.
+- **A comment that no reference points to is not shown.** `Review` still counts it.
+
+Replies and the resolved state:
+
+- **A reply belongs to the comment its thread began with.** The extended comments part names the parent of each reply by the ID of a paragraph (`w15:paraIdParent`). A reply to a reply is flattened into the thread, as Word shows it. Replies are in the order of the comments part.
+- **A comment is named by any of its paragraphs,** not only by its last, which is the one Microsoft's notes say Word uses. A part written slightly differently still threads.
+- **The thread is written once, at the first reference to any comment of it.** Word gives each reply a range and a reference of its own at the same place, which add nothing.
+- **Replies that name each other in a circle are cut where the circle closes,** and a reply to a comment that is not there is a comment. A second comment with a number already used is not read.
+- **Resolved is a state of the thread:** `w15:done` on the comment it began with.
+- **LibreOffice is no check for threads.** It keeps 9 of the 467 replies of the corpus as replies, and reports 36 resolved comments as open. The counts of comments, replies and resolved comments were instead compared with counts made straight from the files by a separate short program: they are the same in 97 of 100 documents, and the other three are a document whose text is all deleted, one with two comments under one number, and one with a reference to a comment it does not have.
+- **A comment has the date the file states, in the zone it states.** Word writes the time on the author's machine and marks it as UTC, so only the day is written out.
+
+As Markdown:
+
+- **CriticMarkup, which tracked changes will use too.** The text is highlighted and the comment follows: `{==the text==}{>>Ann Lee, 2026-02-01: the comment<<}`. Markdown itself has nothing for a comment, and an HTML comment would be dropped by most readers.
+- **Each reply is a comment of its own straight after,** marked `reply`: `{>>Raj Patel, 2026-02-02, reply: Done.<<}`. A resolved comment says `resolved` after its date. One pair of braces for the whole thread would need a separator that the text of a comment could also contain.
+- **A comment is one line.** Its paragraphs are joined with a space, with their formatting and links; a list item starts with its label, and a table is its text. CriticMarkup does not span lines.
+- **The highlight is the text of all the comments open there,** not one highlight for each: CriticMarkup cannot nest or overlap. It hugs the text, as bold does, and ends at a line break and at the end of a block. Bold and the other marks that run across the edge of a highlight are ended and begun again there.
+- **Where the texts of two comments overlap, each says what it is about:** `{>>Ann Lee, 2026-02-01, on "the first words…": the comment<<}`, with up to 60 characters quoted. Nowhere else: a comment about several paragraphs has every one of them highlighted, and quoting them would repeat words that are there already. A first version quoted there too, and the fixture that wants each phrase of a document once caught it.
+- **An angle bracket in a name is escaped,** as in any text: `Ann Lee \<ann@example.com>`. A program that strips HTML tags with a simple pattern, without regard to the backslash, takes what follows for a tag; the comparison harness did.
+- **In an HTML table the same marks are written as text,** with `<` and `>` as character references, since nothing between the tags of an HTML block is Markdown.
+- **Text of the document that reads as CriticMarkup has its brace escaped:** `\{==`, `==\}`, and the same for `++`, `--`, `~~`, `>>` and `<<`. Otherwise a document could contain text that reads as a reviewer's comment.
+- **Not tried in any program that renders CriticMarkup.** The output was read by eye.
+
+Plain text:
+
+- **A comment is a line after the block it is attached to,** in square brackets, and a line for each reply: `[Comment by Ann Lee, 2026-02-01, resolved: the comment]`, `[Reply by Raj Patel, 2026-02-02: Done.]`. The words of the block stay as they are, as they do with a note.
+- **It does not say which words the comment is about.** Saying so would repeat those words, and the text of a document should have each of its words once. `CommentData.On` has them.
+- **The comments of a table follow its rows,** since a line in the middle would break a row.
+
+`ReadOptions.OmitComments` leaves comments out. The comments part is then not opened, and no text is marked.
+
 ### Tracked changes
 
 The document is read as it looks with every change accepted.
@@ -270,7 +319,8 @@ The document is read as it looks with every change accepted.
 - **Fixtures** (`internal/docxtest/fixtures.go`): one document per feature, with the text Word displays and checks on what a reader must and must not output. Every fixture ends with a paragraph after its last table, as Word writes it: LibreOffice hangs on a body that ends with a table.
 - **Hostile archives** are built with `docxtest.Zip`, which takes entries as given: repeated names, leading slashes, backslashes, an encryption flag. `docxtest.CompoundFile` writes the container of the older formats, and was checked with two independent readers.
 - **`TestFixtures` runs every fixture through `Text` and `Markdown`** and applies its checks. Fixtures whose features are not built yet are listed with the reason; one of them passing is a failure too, so the list cannot go stale.
-- **Fuzz targets:** `FuzzDetect` (sniffing and the compound-file directory), `FuzzReader` (the XML reader), `FuzzOpen` in `opc` and `FuzzOpen` on the public API, `FuzzBody` (a main part, a styles part and a numbering part of arbitrary bytes inside a sound package), `FuzzNotes` (the same for the main part, the footnotes, the endnotes and the settings, checking that every note has a name of its own and follows a reference to it), and `FuzzFormat` (the number formats). The fuzzing engine spends up to a minute making each new input smaller, and these inputs are large; `-fuzzminimizetime 1s` keeps it fuzzing.
+- **Fuzz targets:** `FuzzDetect` (sniffing and the compound-file directory), `FuzzReader` (the XML reader), `FuzzOpen` in `opc` and `FuzzOpen` on the public API, `FuzzBody` (a main part, a styles part and a numbering part of arbitrary bytes inside a sound package), `FuzzNotes` (the same for the main part, the footnotes, the endnotes and the settings, checking that every note has a name of its own and follows a reference to it), `FuzzComments`, and `FuzzFormat` (the number formats). The fuzzing engine spends up to a minute making each new input smaller, and these inputs are large; `-fuzzminimizetime 1s` keeps it fuzzing.
 - **`TestTables` and `TestTableGrid` state the table rules,** one small document for each, with both outputs written out. `TestTableTime` guards the costs: a long table, cells that claim to be wide, one very wide row over many short ones, and deep nesting.
 - **`TestNotes` states the rules for notes** the same way, and `TestNoteTime` guards their cost: many notes, many notes with one mark, and one note referred to many times.
-- **Not in this repository:** a corpus of documents written by Word and other programs, a harness that compares against other converters, a check of list labels against LibreOffice's, a check of table grids against pandoc's HTML output, a check of the marks and text of notes against LibreOffice's HTML output, and a mutation sweep that damages every corpus file. They are run before each release, and their documents are never committed.
+- **`TestComments` states the rules for comments,** and checks for each that leaving comments out gives the text without them. `TestCommentTime` guards their cost: a comment on every paragraph, a long chain of replies that ends in a circle, ranges that never end, many comments in one paragraph, and one comment over many runs. `FuzzComments` reads arbitrary bytes as the main part, the comments and the part that threads them.
+- **Not in this repository:** a corpus of documents written by Word and other programs, a harness that compares against other converters, a check of list labels against LibreOffice's, a check of table grids against pandoc's HTML output, a check of the marks and text of notes against LibreOffice's HTML output, a check of comments against LibreOffice's OpenDocument output and against counts made from the files, and a mutation sweep that damages every corpus file. They are run before each release, and their documents are never committed.
