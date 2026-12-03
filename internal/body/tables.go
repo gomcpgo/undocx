@@ -151,6 +151,21 @@ func (w *walker) endRow(t *table) {
 	}
 }
 
+// substance reports whether the blocks hold more than comments.
+func substance(blocks []model.Block) bool {
+	for _, b := range blocks {
+		if b.Kind == model.Table || b.Kind == model.Note || b.Label != "" {
+			return true
+		}
+		for _, in := range b.Inlines {
+			if in.Kind != model.Comment {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // filled reports whether any of the cells holds something.
 func filled(cells []cell) bool {
 	for i := range cells {
@@ -276,8 +291,13 @@ func (w *walker) handOn(t *table) {
 				next = append(next, vmerge{c.col, c.span, &row.Cells[len(row.Cells)-1]})
 			}
 			if len(c.blocks) > 0 {
-				held++
 				content = content || i >= repeated
+				// A comment on an empty cell does not make the cell one
+				// with text: what the table is must not depend on who
+				// commented where.
+				if substance(c.blocks) {
+					held++
+				}
 			}
 		}
 		merges, next = next, merges

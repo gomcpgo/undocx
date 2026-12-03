@@ -4,7 +4,10 @@
 // the other. The public package exports these types under the same names.
 package model
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // BlockKind says what part a block plays in the document.
 type BlockKind int
@@ -47,7 +50,8 @@ func (k BlockKind) String() string {
 }
 
 // Block is one paragraph-level piece of the document: a paragraph of some
-// kind, a table, or a footnote or endnote.
+// kind, a table, or a footnote or endnote. A comment is not a block: it is
+// part of the block whose text it is about.
 type Block struct {
 	Kind BlockKind
 	// Level is the rank of a heading, from 1 for the highest to 9. It is
@@ -81,7 +85,8 @@ type Block struct {
 	// has no path of its own; it stands where its table stands.
 	Path []string
 	// Inlines is the content of the block, in reading order. A table has
-	// none, and neither has a note.
+	// none, and neither has a note. A comment on the text is one of the
+	// inlines, of kind Comment, at the end of the text it is about.
 	Inlines []Inline
 	// Table is the rows of a Table block, and nil for any other kind.
 	Table *TableData
@@ -104,6 +109,40 @@ type NoteData struct {
 	// Blocks is the content of the note: paragraphs, list items and tables.
 	// A heading in a note is a paragraph.
 	Blocks []Block
+}
+
+// CommentData is a comment that someone attached to the text, as Word shows
+// it in the margin, with the replies to it.
+type CommentData struct {
+	// Author is the name of the person who wrote the comment, and Initials
+	// their initials, as the file states them. Either may be empty.
+	Author, Initials string
+	// Date is when the comment was written, as the file states it, and zero
+	// when it does not. Word writes the time of day on the author's machine
+	// and marks it as UTC, so only the day can be relied on.
+	Date time.Time
+	// Resolved reports that the comment, with its replies, was marked as
+	// resolved. A reply does not have a state of its own.
+	Resolved bool
+	// On is the text the comment is about, as plain text on one line. It is
+	// empty for a comment attached to a place and not to text, and for a
+	// reply, which is about what its comment is about. Text that is not
+	// shown, such as deleted text, is not part of it. At most 500 characters
+	// are kept, and "…" at the end says that there was more.
+	On string
+	// Overlaps reports that the text of another comment overlaps the text
+	// of this one without being the same text, so that the marks on the
+	// text (Inline.Commented) do not show which text is whose. Markdown then
+	// writes what the comment is about into the comment. Two comments on
+	// the very same text do not overlap in this sense.
+	Overlaps bool
+	// Blocks is the content of the comment: paragraphs, list items and
+	// tables. A heading in a comment is a paragraph.
+	Blocks []Block
+	// Replies is the replies to the comment, in the order they were
+	// written. A reply to a reply is a reply to the comment the thread
+	// began with, as it is in Word, so a reply has no replies itself.
+	Replies []CommentData
 }
 
 // TableData is the content of a Table block: its rows, each cell placed on
@@ -179,6 +218,11 @@ const (
 	// block this one is in; a note referred to in a table follows the
 	// table.
 	NoteRef
+	// Comment is a comment on the text, with the replies to it.
+	// Inline.Comment holds it. It stands where Word anchors the comment: at
+	// the end of the text it is about, which is the text before it that has
+	// Inline.Commented set.
+	Comment
 )
 
 // Inline is a piece of a block's content.
@@ -207,6 +251,16 @@ type Inline struct {
 	// Note is the name of the note a NoteRef refers to: the NoteData.Name
 	// of its Note block.
 	Note string
+
+	// Commented reports that the text is text a comment is about. The
+	// comment is a later inline of kind Comment, which may be in a later
+	// block when the comment is about several paragraphs. Where the texts of
+	// two comments overlap, this does not say which text belongs to which;
+	// CommentData.On does.
+	Commented bool
+	// Comment is the comment of a Comment inline, and nil for any other
+	// kind.
+	Comment *CommentData
 }
 
 // sameFormat reports whether two inlines can be joined into one.
@@ -231,7 +285,8 @@ func Append(list []Inline, in Inline) []Inline {
 }
 
 // PlainText returns the text of the inlines without formatting, with a
-// newline for each line break. The mark of a note is not part of it.
+// newline for each line break. The mark of a note is not part of it, and
+// neither is a comment.
 func PlainText(inlines []Inline) string {
 	var sb strings.Builder
 	for _, in := range inlines {
@@ -246,10 +301,10 @@ func PlainText(inlines []Inline) string {
 }
 
 // Empty reports whether the inlines hold nothing but white space. A
-// reference to a note is something.
+// reference to a note is something, and so is a comment.
 func Empty(inlines []Inline) bool {
 	for _, in := range inlines {
-		if in.Kind == NoteRef || in.Kind == Text && strings.TrimSpace(in.Text) != "" {
+		if in.Kind == NoteRef || in.Kind == Comment || in.Kind == Text && strings.TrimSpace(in.Text) != "" {
 			return false
 		}
 	}

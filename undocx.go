@@ -94,6 +94,12 @@ type Document struct {
 	// the names of the parts that hold them, or empty.
 	settings            wml.Settings
 	footnotes, endnotes string
+	// comments is the name of the part that holds the comments, commentsEx
+	// that of the part that says which are replies, or empty. margins is
+	// the header and footer parts.
+	comments, commentsEx string
+	margins              []string
+	review               *Review // nil until Review is first called
 }
 
 // OpenFile opens the document at path. Close the Document to release the

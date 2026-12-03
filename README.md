@@ -2,7 +2,7 @@
 
 A pure-Go package that reads Word documents (`.docx`) and returns their content as Markdown, plain text or a structured model, for language models and search indexes. It is the companion of [unpdf](https://github.com/gomcpgo/unpdf) and the reverse of [htmltodocx](https://github.com/gomcpgo/htmltodocx).
 
-**Status: early. The package reads text, headings, formatting, links, fields, lists with the numbers Word shows, tables, and footnotes and endnotes. See "Not yet" below.**
+**Status: early. The package reads text, headings, formatting, links, fields, lists with the numbers Word shows, tables, footnotes and endnotes, and comments. See "Not yet" below.**
 
 What works today:
 
@@ -16,9 +16,11 @@ What works today:
 - Lists and numbered headings with the labels Word displays, counted the way Word counts: `4.2`, `(b)`, `iii.`, `Article VII`, continued across interruptions and restarted where Word restarts them. Bullets and plain `1.` lists become Markdown lists; other labels are kept as text, so "see clause 4.2" still means something.
 - Tables with their cells where a reader sees them: merged cells, tables in cells, header rows, and the hair-wide columns Word leaves in a grid folded away. A pipe table in Markdown, or an HTML table where cells are merged; a line for each row with tabs between cells in plain text. A table that only frames text is written as that text.
 - Footnotes and endnotes as Markdown footnotes, under the marks Word shows (`[^3]`, `[^iv]`, `[^*]`), so "see note 12 above" still points at note 12. A note is written straight after the paragraph or table that refers to it, not at the end, so a piece cut out of the document keeps its notes.
-- Each block with the headings it stands under, for citations and for cutting a document into chunks. A table is one block with its rows and cells; a very long one comes in parts. A note is a block of its own.
+- Comments where Word anchors them, with author, day, replies and the resolved state, in CriticMarkup: `{==the text==}{>>Ann Lee, 2026-02-01: the comment<<}`. In plain text a comment is a line after its paragraph. `ReadOptions.OmitComments` leaves them out.
+- Whether a document has comments or tracked changes that nobody has dealt with (`Review`).
+- Each block with the headings it stands under, for citations and for cutting a document into chunks. A table is one block with its rows and cells; a very long one comes in parts. A note is a block of its own, and a comment is part of the block it is about.
 
-Not yet: comments, form fields, images, equations.
+Not yet: form fields, images, equations, and tracked changes shown as marks or rejected.
 
 ```go
 doc, err := undocx.OpenFile(ctx, "contract.docx", undocx.Options{})
@@ -36,6 +38,9 @@ defer doc.Close()
 
 info := doc.Info()
 fmt.Println(info.Title, info.Author, info.Modified)
+
+review, err := doc.Review(ctx) // reads the document through
+fmt.Println(review.Comments, review.TrackedChanges)
 
 md, err := doc.Markdown(ctx, undocx.MarkdownOptions{})
 
@@ -66,7 +71,7 @@ $ go run ./cmd/undocx text contract.docx
 
 ## Test documents
 
-`internal/docxtest` builds packages from WordprocessingML written by hand from ECMA-376: 42 documents, one per feature, each with the text Word displays. No file saved by Word or any other program is part of this repository.
+`internal/docxtest` builds packages from WordprocessingML written by hand from ECMA-376: 43 documents, one per feature, each with the text Word displays. No file saved by Word or any other program is part of this repository.
 
 ```
 go test ./...

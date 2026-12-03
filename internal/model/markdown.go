@@ -18,7 +18,34 @@ import (
 // to it, so that the words on either side of it stay words: "rates rise each
 // year", not "rates rise1 each year". A note is its mark and its text, with
 // a newline between its paragraphs.
+//
+// A comment is a line after the text of the block it is attached to, in
+// square brackets, with who wrote it and on what day, and a line after it
+// for each reply: "[Comment by Ann Lee, 2026-02-01: Check this figure.]".
+// The words of the block stay as they are. The comments in a table follow
+// its rows.
 func (b Block) Text() string {
+	s := b.plain()
+	if b.Kind == Note {
+		// The blocks of a note bring their own comments.
+		return s
+	}
+	var sb *strings.Builder
+	b.eachComment(func(c *CommentData) {
+		if sb == nil {
+			sb = &strings.Builder{}
+			sb.WriteString(s)
+		}
+		c.text(sb)
+	})
+	if sb == nil {
+		return s
+	}
+	return sb.String()
+}
+
+// plain is Text without the comments.
+func (b Block) plain() string {
 	switch b.Kind {
 	case Table:
 		var sb strings.Builder
@@ -53,6 +80,14 @@ func (b Block) Text() string {
 // as a footnote definition, "[^name]: text", with the paragraphs after its
 // first indented by four spaces. Inside an HTML table the reference is
 // written the same way, as text.
+//
+// A comment is written in CriticMarkup, where Word anchors it: the text it
+// is about is highlighted, "{==text==}", and the comment follows,
+// "{>>Ann Lee, 2026-02-01: Check this figure.<<}", with who wrote it and on
+// what day. Each reply is a comment of its own straight after, marked
+// "reply", and a comment marked as resolved says "resolved". A comment is one
+// line: its paragraphs are joined with a space. Text of the document that
+// looks like CriticMarkup has its brace escaped.
 func (b Block) Markdown() string {
 	switch b.Kind {
 	case Table:
@@ -117,27 +152,48 @@ var nesting = [...]struct {
 }
 
 type segment struct {
-	text  string
-	m     marks
-	link  string
-	isBrk bool
-	ref   string // the name of a note referred to here
+	text    string
+	m       marks
+	link    string
+	isBrk   bool
+	ref     string       // the name of a note referred to here
+	mark    bool         // a comment is about this text
+	comment *CommentData // a comment stands here
 }
 
-func segments(in []Inline, heading, cell bool) []segment {
+// lineMode says what a line break in the content becomes.
+type lineMode int
+
+const (
+	// lines is a block of its own: a line break is a backslash and a new
+	// line, and a space in a heading.
+	lines lineMode = iota
+	// cellLine is a cell of a table, which is one line: a line break is
+	// <br>.
+	cellLine
+	// flat is one line with no markup for a line break, which is a space.
+	flat
+)
+
+func segments(in []Inline, heading bool, mode lineMode) []segment {
 	segs := make([]segment, 0, len(in))
 	for _, x := range in {
-		if x.Kind == Break {
-			if heading && !cell {
-				segs = append(segs, segment{text: " "})
+		switch x.Kind {
+		case Break:
+			if mode == flat || heading && mode == lines {
+				segs = append(segs, segment{text: " ", mark: x.Commented})
 			} else {
 				segs = append(segs, segment{isBrk: true})
 			}
 			continue
-		}
-		if x.Kind == NoteRef {
+		case NoteRef:
 			if x.Note != "" {
-				segs = append(segs, segment{ref: x.Note})
+				segs = append(segs, segment{ref: x.Note, mark: x.Commented})
+			}
+			continue
+		case Comment:
+			if x.Comment != nil {
+				segs = append(segs, segment{comment: x.Comment})
 			}
 			continue
 		}
@@ -153,11 +209,11 @@ func segments(in []Inline, heading, cell bool) []segment {
 		set(x.Superscript, super)
 		set(x.Subscript, sub)
 		set(x.Code, code)
-		segs = append(segs, segment{text: x.Text, m: m, link: x.Link})
+		segs = append(segs, segment{text: x.Text, m: m, link: x.Link, mark: x.Commented})
 	}
 	// White space between two parts of the same link belongs to the link.
 	for i := range segs {
-		if segs[i].isBrk || segs[i].ref != "" || strings.TrimSpace(segs[i].text) != "" {
+		if segs[i].isBrk || segs[i].ref != "" || segs[i].comment != nil || strings.TrimSpace(segs[i].text) != "" {
 			continue
 		}
 		segs[i].link = ""
@@ -171,19 +227,25 @@ func segments(in []Inline, heading, cell bool) []segment {
 // inlines renders the content of a block. start says that the content
 // begins a line, where a few more characters are markup.
 func inlines(in []Inline, heading, start bool) string {
-	return render(in, heading, start, false)
+	return render(in, heading, start, lines)
 }
 
-// render is inlines with one more choice: cell says that the content goes
-// into a cell of a pipe table, which is a single line.
-func render(in []Inline, heading, start, cell bool) string {
-	segs := segments(in, heading, cell)
+// render is inlines with one more choice: what a line break becomes.
+func render(in []Inline, heading, start bool, mode lineMode) string {
+	segs := segments(in, heading, mode)
 	var sb strings.Builder
 	lineStart := 0 // where the current line began in sb
+	// after is the white space that ended a highlight. A comment on the
+	// highlight comes before it, so that the comment touches its text.
+	after := ""
 	for i := 0; i < len(segs); {
+		if segs[i].comment == nil && after != "" {
+			sb.WriteString(after)
+			after = ""
+		}
 		if segs[i].isBrk {
 			trimTrailingSpace(&sb, lineStart)
-			if cell {
+			if mode == cellLine {
 				sb.WriteString("<br>")
 			} else {
 				// A backslash at the end of a line is a line break.
@@ -193,24 +255,63 @@ func render(in []Inline, heading, start, cell bool) string {
 			i++
 			continue
 		}
+		if segs[i].comment != nil {
+			segs[i].comment.markdown(&sb)
+			i++
+			continue
+		}
+		// A stretch of text that a comment is about, or one that none is.
+		j := i
+		for j < len(segs) && !segs[j].isBrk && segs[j].comment == nil && segs[j].mark == segs[i].mark {
+			j++
+		}
+		atStart := mode == lines && sb.Len() == lineStart && (start || lineStart > 0)
+		if !segs[i].mark {
+			stretch(&sb, segs[i:j], atStart)
+			i = j
+			continue
+		}
+		// The highlight hugs the text, like every other mark, and what
+		// follows its opening brace does not begin a line.
+		var hl strings.Builder
+		stretch(&hl, segs[i:j], false)
+		inner := hl.String()
+		core := strings.TrimSpace(inner)
+		lead := inner[:strings.Index(inner, core)]
+		if !atStart {
+			sb.WriteString(lead)
+		}
+		if core != "" {
+			sb.WriteString(markOpen + core + markClose)
+			after = inner[len(lead)+len(core):]
+		}
+		i = j
+	}
+	return strings.TrimRight(sb.String()+after, " \t")
+}
+
+// stretch writes segments that have no line break and no comment among them:
+// text, links and references to notes. atStart says that they begin a line.
+func stretch(sb *strings.Builder, segs []segment, atStart bool) {
+	from := sb.Len()
+	for i := 0; i < len(segs); {
 		if segs[i].ref != "" {
 			sb.WriteString(noteRef(segs[i].ref))
 			i++
 			continue
 		}
 		j := i
-		for j < len(segs) && !segs[j].isBrk && segs[j].ref == "" && segs[j].link == segs[i].link {
+		for j < len(segs) && segs[j].ref == "" && segs[j].link == segs[i].link {
 			j++
 		}
 		run := segs[i:j]
 		if segs[i].link == "" {
-			sb.WriteString(formatted(run, !cell && sb.Len() == lineStart && (start || lineStart > 0)))
+			sb.WriteString(formatted(run, atStart && sb.Len() == from))
 		} else if text := formatted(run, false); strings.TrimSpace(text) != "" {
 			sb.WriteString("[" + text + "](" + destination(segs[i].link) + ")")
 		}
 		i = j
 	}
-	return strings.TrimRight(sb.String(), " \t")
 }
 
 func trimTrailingSpace(sb *strings.Builder, from int) {
@@ -317,7 +418,7 @@ func destination(link string) string {
 // atLineStart says that s begins a line, where a few more things are markup:
 // a heading, a quotation, a list item, a rule.
 func escape(s string, atLineStart bool) string {
-	if !strings.ContainsAny(s, "\\`*_[]<&~#>+-=.)0123456789") {
+	if !strings.ContainsAny(s, "\\`*_[]<&~#>+-=.)0123456789{") {
 		return s
 	}
 	var sb strings.Builder
@@ -352,6 +453,12 @@ func escape(s string, atLineStart bool) string {
 			esc = entity(rest[i:])
 		case '~':
 			esc = prev == '~' || next == '~'
+		case '{':
+			// What would open a piece of CriticMarkup: {++ {-- {~~ {== {>>
+			esc = criticMark(rest[i+1:], "+-~=>")
+		case '}':
+			// And what would close one: ++} --} ~~} ==} <<}
+			esc = i >= 2 && criticMark(rest[i-2:], "+-~=<")
 		}
 		if esc {
 			sb.WriteByte('\\')
@@ -404,6 +511,12 @@ func lineStart(sb *strings.Builder, s string) string {
 		return s[n+1:]
 	}
 	return s
+}
+
+// criticMark reports whether s starts with one of the given characters
+// twice.
+func criticMark(s, chars string) bool {
+	return len(s) >= 2 && s[0] == s[1] && strings.IndexByte(chars, s[0]) >= 0
 }
 
 func alnum(r rune) bool {

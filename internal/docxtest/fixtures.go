@@ -456,6 +456,34 @@ func Fixtures() []Fixture {
 			Once: []string{"12 percent"},
 		},
 		{
+			Name:  "comments-anchors",
+			About: "a comment about two paragraphs, one in a table cell, one at a place with no text, one whose mark is hidden text, and one on deleted text",
+			Doc: func() *Doc {
+				c := func(id, paraID, text string) string {
+					return `<w:comment w:id="` + id + `" w:author="Ann Lee" w:date="2026-02-01T09:30:00Z" w:initials="AL"><w:p w14:paraId="` + paraID + `"><w:r><w:annotationRef/></w:r>` + R(text) + `</w:p></w:comment>`
+				}
+				from := func(id string) string { return `<w:commentRangeStart w:id="` + id + `"/>` }
+				to := func(id string) string { return `<w:commentRangeEnd w:id="` + id + `"/>` }
+				ref := func(id string) string { return `<w:r><w:commentReference w:id="` + id + `"/></w:r>` }
+				return New().Comments(c("0", "0000B001", "Merge these two clauses.")+c("1", "0000B002", "Confirm the cap.")+c("2", "0000B003", "Add a date here.")+
+					c("3", "0000B004", "Seen in older files.")+c("4", "0000B005", "DELETEDCOMMENT")).
+					Body(
+						Para(R("The supplier "), from("0"), R("shall deliver on time.")),
+						Para(R("The supplier shall also report monthly."), to("0"), ref("0")),
+						Tbl(2, Tr(Tc("Cap"), `<w:tc><w:p>`+from("1")+R("10,000")+to("1")+ref("1")+`</w:p></w:tc>`), Tr(Tc("Term"), Tc("2 years"))),
+						Para(R("Signed"), ref("2"), R(" by both parties.")),
+						// Word 2003 and earlier hide the mark of every comment.
+						Para(from("3"), R("Witnessed"), to("3"), `<w:r><w:rPr><w:vanish/></w:rPr><w:commentReference w:id="3"/></w:r>`, R(" by a notary.")),
+						Para(R("Kept."), `<w:del w:id="1"`+revAttrs+`>`+from("4")+`<w:r><w:delText xml:space="preserve"> Removed.</w:delText></w:r>`+to("4")+ref("4")+`</w:del>`),
+						P("End."))
+			},
+			Text: lines("The supplier shall deliver on time.", "The supplier shall also report monthly.", "Cap\t10,000", "Term\t2 years",
+				"Signed by both parties.", "Witnessed by a notary.", "Kept.", "End."),
+			Must:    []string{"Merge these two clauses.", "Confirm the cap.", "Add a date here.", "Seen in older files."},
+			MustNot: []string{"DELETEDCOMMENT", "Removed."},
+			Once:    []string{"deliver on time", "10,000", "Witnessed"},
+		},
+		{
 			Name:  "hyperlinks",
 			About: "an external link, an internal link and a HYPERLINK field",
 			Doc: func() *Doc {

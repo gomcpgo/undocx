@@ -45,7 +45,7 @@ func (t *TableData) text(sb *strings.Builder) {
 				if b.Kind == Table {
 					continue
 				}
-				s := oneLine(b.Text())
+				s := oneLine(b.plain())
 				if s == "" {
 					continue
 				}
@@ -87,7 +87,7 @@ func (t *TableData) hasText() bool {
 	for _, row := range t.Rows {
 		for _, c := range row.Cells {
 			for _, b := range c.Blocks {
-				if b.Kind != Table && oneLine(b.Text()) != "" || b.Kind == Table && b.Table != nil && b.Table.hasText() {
+				if b.Kind != Table && oneLine(b.plain()) != "" || b.Kind == Table && b.Table != nil && b.Table.hasText() {
 					return true
 				}
 			}
@@ -214,7 +214,7 @@ func pipeCell(sb *strings.Builder, c Cell) {
 // with its label.
 func cellMarkdown(b Block) string {
 	heading := b.Kind == Heading || b.Kind == Title
-	s := render(b.Inlines, heading, false, true)
+	s := render(b.Inlines, heading, false, cellLine)
 	if heading && s != "" {
 		s = "**" + s + "**"
 	}
@@ -346,18 +346,33 @@ var htmlTags = [...]struct {
 // htmlInlines writes inline content as HTML. heading says that the content
 // is bold as a whole, so bold is not marked in it.
 func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
-	segs := segments(in, heading, true)
+	segs := segments(in, heading, cellLine)
 	link := ""
+	marked := false // a highlight is open
 	for _, s := range segs {
-		if s.link != link || s.isBrk || s.ref != "" {
+		if s.link != link || s.isBrk || s.ref != "" || s.comment != nil {
 			if link != "" {
 				sb.WriteString("</a>")
 			}
 			link = ""
 		}
+		// A comment and the text it is about are CriticMarkup here too, as
+		// text: it is not Markdown, and it reads the same as in a paragraph.
+		if marked && (!s.mark || s.isBrk || s.comment != nil) {
+			sb.WriteString(markClose)
+			marked = false
+		}
 		if s.isBrk {
 			sb.WriteString("<br>")
 			continue
+		}
+		if s.comment != nil {
+			sb.WriteString(htmlText.Replace(s.comment.critic()))
+			continue
+		}
+		if s.mark && !marked {
+			sb.WriteString(markOpen)
+			marked = true
 		}
 		if s.ref != "" {
 			// Nothing between the tags of an HTML block is Markdown, so
@@ -383,5 +398,8 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 	}
 	if link != "" {
 		sb.WriteString("</a>")
+	}
+	if marked {
+		sb.WriteString(markClose)
 	}
 }
