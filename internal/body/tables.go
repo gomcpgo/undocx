@@ -45,6 +45,9 @@ type table struct {
 	total    int       // rows so far, over all parts
 	parts    int       // parts handed on as tables
 	headers  []gridRow // the header rows at the top, as read
+	// styled reports that the table's style gives its first row a look of
+	// its own, so that the row reads as a header on the page.
+	styled bool
 }
 
 // row and cell are a row and a cell being read.
@@ -133,7 +136,9 @@ func (w *walker) endRow(t *table) {
 	if len(cells) == 0 {
 		return
 	}
-	header := r.props.Header && len(t.headers) == t.total && t.total < maxHeaderRows
+	// A header row is one the author marked as repeating on each page, or
+	// the first row of a table whose style sets it apart.
+	header := (r.props.Header || t.styled && t.total == 0) && len(t.headers) == t.total && t.total < maxHeaderRows
 	if header {
 		// Only rows at the top of a table are header rows. They are kept
 		// as read, because each part of the table works out its own

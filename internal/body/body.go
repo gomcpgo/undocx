@@ -415,7 +415,22 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 				}
 			case "commentRangeEnd":
 				w.rangeEnd(strings.TrimSpace(wml.Attr(el, "id")))
-			case "sectPr", "tblPr", "tblPrEx":
+			case "tblPr":
+				if t == nil || t.row != nil || t.total > 0 || w.x.Depth() != t.depth+1 {
+					if err := w.x.Skip(); err != nil {
+						return err
+					}
+					continue
+				}
+				props, err := wml.ReadTableProps(w.x)
+				if err != nil {
+					return err
+				}
+				// The first row looks like a header when the table's style
+				// gives first rows a look of their own and the table has
+				// that switched on.
+				t.styled = props.FirstRow && w.cfg.Styles.FirstRow(props.Style)
+			case "sectPr", "tblPrEx":
 				if err := w.x.Skip(); err != nil {
 					return err
 				}

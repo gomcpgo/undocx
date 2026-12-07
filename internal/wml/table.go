@@ -21,7 +21,7 @@ type RowProps struct {
 	// accepted, it is gone.
 	Deleted bool
 	// Header reports that the row is repeated at the top of each page
-	// (w:tblHeader), which is how Word marks a header row.
+	// (w:tblHeader), which is how an author marks a header row in Word.
 	Header bool
 	// Hidden reports that the row's end mark is hidden (w:hidden). A row
 	// whose text is hidden too is not shown at all.
@@ -56,6 +56,43 @@ type CellProps struct {
 	HMerge Merge
 	// Deleted reports that the cell is a tracked deletion (w:cellDel).
 	Deleted bool
+}
+
+// TableProps is what a w:tblPr element states, of the properties the reader
+// uses.
+type TableProps struct {
+	// Style is the ID of the table style (w:tblStyle).
+	Style string
+	// FirstRow reports that the table shows what its style does to the
+	// first row (w:tblLook): Word's "header row" option.
+	FirstRow bool
+}
+
+// lookFirstRow is the bit that stands for the first row in the older form
+// of w:tblLook, which is a number in hexadecimal.
+const lookFirstRow = 0x0020
+
+// ReadTableProps reads a w:tblPr element whose start tag has just been read.
+func ReadTableProps(x *xmlstream.Reader) (TableProps, error) {
+	var p TableProps
+	// Only the children: the earlier properties that a tracked change keeps
+	// (w:tblPrChange) are not the properties.
+	err := children(x, func(el xml.StartElement) error {
+		switch el.Name.Local {
+		case "tblStyle":
+			p.Style = Val(el)
+		case "tblLook":
+			// Word writes both forms. The attribute is the newer one and
+			// wins.
+			if s := Attr(el, "firstRow"); s != "" {
+				p.FirstRow = s == "1" || s == "true" || s == "on"
+			} else if n, err := strconv.ParseUint(strings.TrimSpace(Val(el)), 16, 32); err == nil {
+				p.FirstRow = n&lookFirstRow != 0
+			}
+		}
+		return x.Skip()
+	})
+	return p, err
 }
 
 // ReadRowProps reads a w:trPr element whose start tag has just been read.
