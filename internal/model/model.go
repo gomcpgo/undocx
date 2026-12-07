@@ -164,7 +164,8 @@ type TableData struct {
 // Row is one row of a table.
 type Row struct {
 	// Header reports that the row is a header row: one of the rows at the
-	// top of the table that Word repeats on each page.
+	// top of the table that Word repeats on each page, or the first row of
+	// a table whose style sets its first row apart.
 	Header bool
 	// Cells is the cells that begin in this row, from left to right. A
 	// cell merged down from a row above is not repeated.

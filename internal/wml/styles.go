@@ -268,13 +268,18 @@ type Style struct {
 	BasedOn string
 	Para    ParaProps
 	Run     RunProps
+	// FirstRow reports that a table style gives the first row of a table a
+	// look of its own (w:tblStylePr of type firstRow, with a property in
+	// it).
+	FirstRow bool
 }
 
 // Styles is the style sheet of a document.
 type Styles struct {
-	byID        map[string]*Style
-	defaultPara *Style
-	defaults    RunProps
+	byID         map[string]*Style
+	defaultPara  *Style
+	defaultTable *Style
+	defaults     RunProps
 }
 
 // NoStyles is the style sheet of a document that has none.
@@ -318,8 +323,13 @@ func ReadStyles(x *xmlstream.Reader) (*Styles, error) {
 				if _, dup := s.byID[cur.ID]; !dup {
 					s.byID[cur.ID] = cur
 				}
-				if on := Attr(el, "default"); cur.Type == "paragraph" && s.defaultPara == nil && (on == "1" || on == "true" || on == "on") {
-					s.defaultPara = cur
+				if on := Attr(el, "default"); on == "1" || on == "true" || on == "on" {
+					switch {
+					case cur.Type == "paragraph" && s.defaultPara == nil:
+						s.defaultPara = cur
+					case cur.Type == "table" && s.defaultTable == nil:
+						s.defaultTable = cur
+					}
 				}
 			case x.Depth() == 2 && el.Name.Local == "docDefaults", x.Depth() == 3 && el.Name.Local == "rPrDefault":
 				// Descend to the default run properties.
@@ -340,6 +350,23 @@ func ReadStyles(x *xmlstream.Reader) (*Styles, error) {
 					continue
 				case "rPr":
 					if cur.Run, err = ReadRunProps(x); err != nil {
+						return s, err
+					}
+					continue
+				case "tblStylePr":
+					if Attr(el, "type") != "firstRow" || cur.Type != "table" {
+						break
+					}
+					// The properties are grouped by what they apply to
+					// (w:rPr, w:pPr, w:tcPr and so on). A group with nothing
+					// in it changes nothing.
+					err := children(x, func(xml.StartElement) error {
+						return children(x, func(xml.StartElement) error {
+							cur.FirstRow = true
+							return x.Skip()
+						})
+					})
+					if err != nil {
 						return s, err
 					}
 					continue
@@ -531,6 +558,24 @@ func (s *Styles) NumPr(id string) NumPr {
 		return !n.HasID || !n.HasLevel
 	})
 	return n
+}
+
+// FirstRow reports whether a table style, or a style it is based on, gives
+// the first row of a table a look of its own. An empty or unknown ID stands
+// for the default table style.
+func (s *Styles) FirstRow(id string) bool {
+	if s.byID[id] == nil || s.byID[id].Type != "table" {
+		if s.defaultTable == nil {
+			return false
+		}
+		id = s.defaultTable.ID
+	}
+	found := false
+	s.chain(id, func(c *Style) bool {
+		found = c.FirstRow
+		return !found
+	})
+	return found
 }
 
 // Chain calls f with the ID of a style and of each style it is based on,

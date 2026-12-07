@@ -493,3 +493,127 @@ func TestTableGrid(t *testing.T) {
 		}
 	}
 }
+
+// A header row is one the author marked as repeating (w:tblHeader), or the
+// first row of a table whose style sets first rows apart. The "header row"
+// option alone says nothing: it is on in every table Word makes.
+func TestHeaderRows(t *testing.T) {
+	tableStyle := func(id, basedOn, inner string) string {
+		s := `<w:style w:type="table" w:styleId="` + id + `"><w:name w:val="` + id + `"/>`
+		if basedOn != "" {
+			s += `<w:basedOn w:val="` + basedOn + `"/>`
+		}
+		return s + inner + `</w:style>`
+	}
+	const (
+		paints  = `<w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:shd w:val="clear" w:fill="4472C4"/></w:tcPr></w:tblStylePr>`
+		borders = `<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/></w:tblBorders></w:tblPr>`
+		lookOn  = `<w:tblLook w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>`
+		lookOff = `<w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/>`
+	)
+	styles := docxtest.NormalStyle +
+		tableStyle("Plain", "", borders) +
+		tableStyle("Grid", "Plain", borders) +
+		tableStyle("Banded", "Grid", paints) +
+		tableStyle("Mine", "Banded", borders) +
+		tableStyle("Hollow", "Plain", `<w:tblStylePr w:type="firstRow"><w:rPr/><w:tcPr/></w:tblStylePr>`) +
+		tableStyle("LastRow", "Plain", `<w:tblStylePr w:type="lastRow"><w:rPr><w:b/></w:rPr></w:tblStylePr>`)
+	styled := func(tblPr string, rows ...string) string {
+		return `<w:tbl><w:tblPr>` + tblPr + `</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` + strings.Join(rows, "") + `</w:tbl>`
+	}
+	style := func(id string) string { return `<w:tblStyle w:val="` + id + `"/>` }
+	row := func(a, b string) string { return tr(tc(a), tc(b)) }
+	wide := tr(tcPr(`<w:gridSpan w:val="2"/>`, p("Total")))
+	body := []string{row("Name", "Role"), row("Ann", "Lead"), wide}
+
+	cases := []struct {
+		name, styles, table string
+		headers             string // for each row, H or a dot
+	}{
+		{"the style sets the first row apart, and the table shows it", styles, styled(style("Banded")+lookOn, body...), "H.."},
+		{"the option in its older form, a number", styles, styled(style("Banded")+`<w:tblLook w:val="04A0"/>`, body...), "H.."},
+		{"both forms: the attribute wins", styles, styled(style("Banded")+`<w:tblLook w:val="04A0" w:firstRow="0"/>`, body...), "..."},
+		{"a style based on one that sets the first row apart", styles, styled(style("Mine")+lookOn, body...), "H.."},
+		{"the option is on, and the style does nothing to the first row", styles, styled(style("Grid")+lookOn, body...), "..."},
+		{"the style would, and the option is off", styles, styled(style("Banded")+lookOff, body...), "..."},
+		{"the older form with the bit not set", styles, styled(style("Banded")+`<w:tblLook w:val="0480"/>`, body...), "..."},
+		{"the option is not stated", styles, styled(style("Banded"), body...), "..."},
+		{"what the style says of the first row is empty", styles, styled(style("Hollow")+lookOn, body...), "..."},
+		{"the style sets the last row apart", styles, styled(style("LastRow")+lookOn, body...), "..."},
+		{"a style the document does not have", styles, styled(style("Gone")+lookOn, body...), "..."},
+		{"no style named, and the default table style sets the first row apart",
+			docxtest.NormalStyle + `<w:style w:type="table" w:default="1" w:styleId="T"><w:name w:val="Normal Table"/>` + paints + `</w:style>`,
+			styled(lookOn, body...), "H.."},
+		{"no style named, and the default does nothing", styles, styled(lookOn, body...), "..."},
+		{"a paragraph style of that name is not a table style",
+			docxtest.NormalStyle + docxtest.Style("Banded", "Banded", "", "", "<w:b/>"), styled(style("Banded")+lookOn, body...), "..."},
+		{"the style before a tracked change is not the style", styles,
+			styled(style("Grid")+lookOn+`<w:tblPrChange w:id="1" w:author="A"><w:tblPr>`+style("Banded")+lookOn+`</w:tblPr></w:tblPrChange>`, body...), "..."},
+		{"marked rows after a first row set apart by the style are header rows too", styles,
+			styled(style("Banded")+lookOn, row("Name", "Role"), trPr(`<w:tblHeader/>`, tc("(first)"), tc("(now)")), row("Ann", "Lead"), wide), "HH.."},
+		{"marked rows, and a style that does nothing", styles,
+			styled(style("Grid")+lookOn, trPr(`<w:tblHeader/>`, tc("Name"), tc("Role")), row("Ann", "Lead"), wide), "H.."},
+		{"a first row that is deleted is not the first row", styles,
+			styled(style("Banded")+lookOn, trPr(`<w:del w:id="2" w:author="A"/>`, tc("Old"), tc("Old")), row("Name", "Role"), row("Ann", "Lead"), wide), "H.."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			doc := mustOpen(t, docxtest.New().Styles(c.styles).Body(c.table).Bytes())
+			bs := blocksOf(t, doc)
+			if len(bs) != 1 || bs[0].Kind != undocx.Table {
+				t.Fatalf("%d blocks", len(bs))
+			}
+			got := ""
+			for _, r := range bs[0].Table.Rows {
+				if r.Header {
+					got += "H"
+				} else {
+					got += "."
+				}
+			}
+			if got != c.headers {
+				t.Errorf("header rows %s, want %s", got, c.headers)
+			}
+			if len(doc.Warnings()) != 0 {
+				t.Errorf("warnings: %v", doc.Warnings())
+			}
+		})
+	}
+
+	// In Markdown the header row of a table with a merged cell is cells of
+	// its own kind.
+	md := markdown(t, docxtest.New().Styles(styles).Body(styled(style("Banded")+lookOn, body...)))
+	if want := "<table>\n<tr><th>Name</th><th>Role</th></tr>\n<tr><td>Ann</td><td>Lead</td></tr>\n<tr><td colspan=\"2\">Total</td></tr>\n</table>\n"; md != want {
+		t.Errorf("got\n%s\nwant\n%s", md, want)
+	}
+
+	// The table in a cell has a style of its own, and so has the table
+	// around it.
+	inner := styled(style("Banded")+lookOn, row("x", "y"), row("1", "2"))
+	bs := blocksOf(t, mustOpen(t, docxtest.New().Styles(styles).Body(
+		styled(style("Grid")+lookOn, tr(tcPr("", inner, p("")), tc("b")), row("c", "d"))).Bytes()))
+	if len(bs) != 1 || bs[0].Table.Rows[0].Header {
+		t.Fatalf("outer table: %+v", bs)
+	}
+	in := bs[0].Table.Rows[0].Cells[0].Blocks
+	if len(in) == 0 || in[0].Kind != undocx.Table || !in[0].Table.Rows[0].Header || in[0].Table.Rows[1].Header {
+		t.Errorf("inner table: %+v", in)
+	}
+
+	// Each part of a long table starts with the first row again.
+	var sb strings.Builder
+	sb.WriteString(row("Name", "Value"))
+	for i := range 2500 {
+		sb.WriteString(row(fmt.Sprintf("row %d", i), "x"))
+	}
+	bs = blocksOf(t, mustOpen(t, docxtest.New().Styles(styles).Body(styled(style("Banded")+lookOn, sb.String())).Bytes()))
+	if len(bs) != 3 {
+		t.Fatalf("%d parts", len(bs))
+	}
+	for i, b := range bs {
+		rows := b.Table.Rows
+		if !rows[0].Header || rows[0].Cells[0].Blocks[0].Text() != "Name" || rows[1].Header || b.Table.Continued != (i > 0) {
+			t.Errorf("part %d: %+v", i, rows[0])
+		}
+	}
+}
