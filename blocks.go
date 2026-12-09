@@ -135,9 +135,10 @@ const (
 	// Where its pages end is not known, so the notes were numbered through
 	// the document, and their marks are not the ones Word shows.
 	WarnNoteMarks = body.WarnNoteMarks
-	// WarnSettings: the settings part could not be read in full. Notes are
-	// then numbered the way Word numbers them when nothing else is asked
-	// for: footnotes 1, 2, 3 and endnotes i, ii, iii.
+	// WarnSettings is no longer reported. The settings part was read for how
+	// notes are numbered, which Word takes from the sections alone.
+	//
+	// Deprecated: nothing reports it.
 	WarnSettings = "settings"
 	// WarnComments: the comments could not be read in full, or some were
 	// left out: the text refers to comments that the document does not
@@ -182,7 +183,6 @@ const (
 	relStyles    = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
 	relNumbering = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
 	relHyperlink = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
-	relSettings  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
 	relFootnotes = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
 	relEndnotes  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
 	relComments  = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
@@ -194,7 +194,7 @@ const (
 )
 
 // prepare loads what reading the body needs: the styles, the list
-// definitions, the settings and the targets of the links. It does so once.
+// definitions and the targets of the links. It does so once.
 // The footnotes, the endnotes and the comments are not read here, only
 // found.
 func (d *Document) prepare(ctx context.Context) error {
@@ -209,7 +209,7 @@ func (d *Document) prepare(ctx context.Context) error {
 		d.log.Add(WarnRelationships, "the relationships of %s could not be read in full: %v", d.main, err)
 	}
 	links := map[string]string{}
-	stylesPart, numberingPart, settingsPart := "", "", ""
+	stylesPart, numberingPart := "", ""
 	first := func(part *string, r opc.Relationship) {
 		if !r.External && *part == "" && d.pkg.Has(r.Part) {
 			*part = r.Part
@@ -225,8 +225,6 @@ func (d *Document) prepare(ctx context.Context) error {
 			first(&stylesPart, r)
 		case relNumbering:
 			first(&numberingPart, r)
-		case relSettings:
-			first(&settingsPart, r)
 		case relFootnotes:
 			first(&d.footnotes, r)
 		case relEndnotes:
@@ -269,22 +267,27 @@ func (d *Document) prepare(ctx context.Context) error {
 			d.log.Add(WarnNumbering, "the numbering could not be read in full, and some list labels may be missing: %v", err)
 		}
 	}
-	settings := wml.NoSettings()
-	if settingsPart != "" {
-		x, c, err := d.pkg.XML(ctx, settingsPart, nil)
-		if err == nil {
-			settings, err = wml.ReadSettings(x)
-			c.Close()
-		}
-		if err != nil {
-			if stop(err) {
-				return err
-			}
-			d.log.Add(WarnSettings, "the settings could not be read in full: %v", err)
-		}
-	}
-	d.styles, d.lists, d.links, d.settings = styles, numbering, links, settings
+	d.styles, d.lists, d.links = styles, numbering, links
 	return nil
+}
+
+// sections reads the main part again, for how each of its sections numbers
+// its notes. Damage is not reported here: the reading of the body meets the
+// same damage and reports it, and the sections before it are still used.
+func (d *Document) sections(ctx context.Context) (wml.Sections, error) {
+	x, c, err := d.pkg.QuickXML(ctx, d.main, body.Understood, wml.SectionAttrs)
+	if err != nil {
+		if stop(err) {
+			return wml.Sections{}, err
+		}
+		return wml.Sections{}, nil
+	}
+	defer c.Close()
+	s, err := wml.ReadSections(x)
+	if err != nil && !stop(err) {
+		err = nil
+	}
+	return s, err
 }
 
 // openNotes opens the footnotes part or the endnotes part for the reader of
@@ -407,7 +410,7 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 		cfg := body.Config{
 			Styles: d.styles, Numbering: d.lists, Links: d.links, Log: d.log,
 			TOC: opts.TOC, Placeholders: opts.Placeholders,
-			Footnotes: d.settings.Footnotes, Endnotes: d.settings.Endnotes,
+			Sections:  func() (wml.Sections, error) { return d.sections(ctx) },
 			OpenNotes: func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) },
 		}
 		if !opts.OmitComments {

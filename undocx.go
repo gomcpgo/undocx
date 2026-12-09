@@ -90,9 +90,8 @@ type Document struct {
 	styles *wml.Styles       // nil until the body is first read
 	lists  *wml.Numbering    // the list definitions, read with the styles
 	links  map[string]string // external hyperlink targets by relationship ID
-	// settings says how the notes are numbered. footnotes and endnotes are
-	// the names of the parts that hold them, or empty.
-	settings            wml.Settings
+	// footnotes and endnotes are the names of the parts that hold the notes,
+	// or empty.
 	footnotes, endnotes string
 	// comments is the name of the part that holds the comments, commentsEx
 	// that of the part that says which are replies, or empty. margins is

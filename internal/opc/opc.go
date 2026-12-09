@@ -317,6 +317,19 @@ func (p *Package) XML(ctx context.Context, part string, understood func(string) 
 	return xmlstream.New(ctx, rc, opt), rc, nil
 }
 
+// QuickXML opens a part like XML, for a quick pass that looks for a few
+// elements: see xmlstream.Options.Quick, which attrs becomes.
+func (p *Package) QuickXML(ctx context.Context, part string, understood func(string) bool, attrs func(xml.Name) bool) (*xmlstream.Reader, io.Closer, error) {
+	rc, err := p.Open(part)
+	if err != nil {
+		return nil, nil, err
+	}
+	opt := p.lim.XML
+	opt.Understood = understood
+	opt.Quick = attrs
+	return xmlstream.New(ctx, rc, opt), rc, nil
+}
+
 const contentTypesPart = "[content_types].xml"
 
 // readContentTypes loads [Content_Types].xml: a content type for each file

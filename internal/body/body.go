@@ -70,10 +70,11 @@ type Config struct {
 	// Placeholders keeps the prompt text of content controls that nobody
 	// has filled in.
 	Placeholders bool
-	// Footnotes and Endnotes say how the notes are numbered. Their zero
-	// value numbers from 0; wml.NoSettings gives the settings of a document
-	// that states none.
-	Footnotes, Endnotes wml.NoteProps
+	// Sections reads how each section of the document numbers its notes.
+	// It is called once, the first time a note is numbered, since a section
+	// states its numbering at its end, after the notes it numbers. When it
+	// is nil, every section numbers its notes the usual way.
+	Sections func() (wml.Sections, error)
 	// OpenNotes opens the footnotes part, or the endnotes part, the first
 	// time the text refers to a note of that kind. It returns nil when the
 	// document has no such part. When OpenNotes is nil, references to notes
@@ -810,10 +811,13 @@ func (w *walker) mathText() (string, error) {
 // shown reports whether content of the current run is part of the document
 // as it reads with all changes accepted and hidden text left out.
 func (w *walker) shown(p *para) bool {
-	if len(p.deleted) > 0 || !w.visible() {
-		return false
-	}
-	return !w.runFormat(p).Hidden
+	return w.present(p) && !w.runFormat(p).Hidden
+}
+
+// present reports whether content of the current run is part of the
+// document as it reads with all changes accepted, hidden or not.
+func (w *walker) present(p *para) bool {
+	return len(p.deleted) == 0 && w.visible()
 }
 
 func (w *walker) runFormat(p *para) wml.Format {
@@ -833,14 +837,18 @@ func (w *walker) runFormat(p *para) wml.Format {
 // made, such as the hyphen for w:noBreakHyphen, and is not looked up in a
 // symbol font.
 func (w *walker) text(p *para, s string, literal bool) {
-	if s == "" || !w.shown(p) {
+	if s == "" {
 		return
 	}
 	if p.custom != nil {
-		// The text is the mark of a note, not text of the paragraph.
-		if p.custom.text.Len() < maxNoteMark {
+		// The text is the mark of a note, not text of the paragraph. A
+		// reference in hidden text is made, and so is its mark.
+		if w.present(p) && p.custom.text.Len() < maxNoteMark {
 			p.custom.text.WriteString(s)
 		}
+		return
+	}
+	if !w.shown(p) {
 		return
 	}
 	if p.afterMark {
