@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"io"
+	"strings"
 
 	"github.com/gomcpgo/undocx/internal/wml"
 )
@@ -11,9 +12,10 @@ import (
 // Review says what reviewers have left in a document.
 type Review struct {
 	// Comments is the number of comments in the document, replies
-	// included. It counts the comments the file holds, so it includes any
-	// that are attached to deleted or hidden text, which Blocks leaves out
-	// with a warning.
+	// included, as Word counts them: the comments that the text refers to.
+	// It includes any that are attached to deleted text, which Blocks
+	// leaves out with a warning. A comment that the text does not refer to
+	// is neither shown nor counted.
 	Comments int
 	// TrackedChanges reports that the document has changes that nobody has
 	// accepted or rejected yet: text inserted, deleted or moved, or
@@ -71,12 +73,23 @@ func (d *Document) Review(ctx context.Context) (Review, error) {
 	return r, nil
 }
 
-// countComments returns the number of comments in the comments part.
+// countComments returns the number of comments in the comments part that
+// the text refers to. Word neither shows nor counts a comment without a
+// reference.
 func (d *Document) countComments(ctx context.Context) (int, error) {
+	refs, err := d.commentRefs(ctx)
+	if err != nil {
+		return 0, err
+	}
 	n := 0
-	err := d.scan(ctx, d.comments, func(x depther, el xml.StartElement) bool {
+	seen := map[string]bool{}
+	err = d.scan(ctx, d.comments, func(x depther, el xml.StartElement) bool {
 		if x.Depth() == 2 && el.Name.Space == wml.NS && el.Name.Local == "comment" {
-			n++
+			// A second comment with an ID already used is not read.
+			if id := strings.TrimSpace(wml.Attr(el, "id")); refs.Any[id] && !seen[id] {
+				seen[id] = true
+				n++
+			}
 		}
 		return false
 	})

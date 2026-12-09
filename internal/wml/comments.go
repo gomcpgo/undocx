@@ -75,3 +75,60 @@ func ParseTime(s string) time.Time {
 	}
 	return time.Time{}
 }
+
+// CommentRefs is where the text of a document refers to its comments
+// (w:commentReference): the place Word anchors a comment, and without which
+// Word neither shows a comment nor counts it.
+type CommentRefs struct {
+	// Live gives each comment that the text refers to outside deleted and
+	// moved-away text the place of its first such reference, counted from 0
+	// across the parts in the order they were read. Word removes a comment
+	// whose reference is deleted when the deletion is accepted.
+	Live map[string]int
+	// Any holds each comment the text refers to, deleted or not.
+	Any map[string]bool
+	n   int
+}
+
+// NewCommentRefs returns an empty CommentRefs.
+func NewCommentRefs() *CommentRefs {
+	return &CommentRefs{Live: map[string]int{}, Any: map[string]bool{}}
+}
+
+// Read adds the references of a part, read from x at its start. On an error
+// it keeps those read before it.
+func (r *CommentRefs) Read(x *xmlstream.Reader) error {
+	deleted := 0 // the depth of the deletion being read, or 0
+	for {
+		tok, err := x.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch el := tok.(type) {
+		case xml.EndElement:
+			if x.Depth() < deleted {
+				deleted = 0
+			}
+		case xml.StartElement:
+			if el.Name.Space != NS {
+				continue
+			}
+			switch el.Name.Local {
+			case "del", "moveFrom":
+				if deleted == 0 {
+					deleted = x.Depth()
+				}
+			case "commentReference":
+				id := strings.TrimSpace(Attr(el, "id"))
+				r.Any[id] = true
+				if _, seen := r.Live[id]; !seen && deleted == 0 {
+					r.Live[id] = r.n
+				}
+				r.n++
+			}
+		}
+	}
+}
