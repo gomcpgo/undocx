@@ -465,11 +465,25 @@ func TestTableGrid(t *testing.T) {
 			"| a | b |\n| --- | --- |\n| c | d |\n",
 		},
 		{
-			"a cell is merged with the one above it on the columns a reader sees",
+			"a cell is merged with the one above it on the columns a reader sees when it starts on the same grid line",
+			gridTbl([]int{20, 1000, 1000},
+				trPr(`<w:gridBefore w:val="1"/>`, tcPr(`<w:vMerge w:val="restart"/>`, p("tall")), tc("b1")),
+				tr(tcPr(`<w:gridSpan w:val="2"/><w:vMerge/>`, p("")), tc("b2"))),
+			"<table>\n<tr><td rowspan=\"2\">tall</td><td>b1</td></tr>\n<tr><td>b2</td></tr>\n</table>\n",
+		},
+		{
+			"or when it ends on the same grid line",
+			gridTbl([]int{1000, 20, 1000},
+				tr(tcPr(`<w:vMerge w:val="restart"/>`, p("tall")), span(2, "b1")),
+				tr(tcPr(`<w:gridSpan w:val="2"/><w:vMerge/>`, p("")), tc("b2"))),
+			"<table>\n<tr><td rowspan=\"2\">tall</td><td>b1</td></tr>\n<tr><td>b2</td></tr>\n</table>\n",
+		},
+		{
+			"a continuation whose start and end are both off the cell above is a cell of its own, with its text, however little they are off, as in Word",
 			gridTbl([]int{20, 1000, 20, 1000},
 				trPr(`<w:gridBefore w:val="1"/>`, tcPr(`<w:gridSpan w:val="2"/><w:vMerge w:val="restart"/>`, p("tall")), tc("b1")),
-				tr(tcPr(`<w:gridSpan w:val="2"/><w:vMerge/>`, p("")), span(2, "b2"))),
-			"<table>\n<tr><td rowspan=\"2\">tall</td><td>b1</td></tr>\n<tr><td>b2</td></tr>\n</table>\n",
+				tr(tcPr(`<w:gridSpan w:val="2"/><w:vMerge/>`, p("shown")), span(2, "b2"))),
+			"| tall | b1 |\n| --- | --- |\n| shown | b2 |\n",
 		},
 		{
 			"without widths nothing is known to be narrow",

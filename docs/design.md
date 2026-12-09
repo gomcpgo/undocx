@@ -131,7 +131,7 @@ How a label is written:
 
 ### Tables
 
-A table is one block, with its rows and cells. The rules below come from the standard, from documents built for the purpose and read with LibreOffice and pandoc, and from the tables of the corpus. Where LibreOffice and pandoc disagree, the choice and the reason are given. What Word does in those places is not known.
+A table is one block, with its rows and cells. The rules below come from the standard, from documents built for the purpose and read with LibreOffice and pandoc, and from the tables of the corpus. Where LibreOffice and pandoc disagree, the choice and the reason are given. Where a rule was checked in Word, that is said.
 
 What a table is:
 
@@ -152,9 +152,9 @@ Where a cell stands:
 
 Merged cells:
 
-- **A cell marked as continuing a merge down rows is part of the cell above it when that one starts in the same column, covers as many columns and is merged itself.** The comparison is made on the columns a reader sees, so rows a hair apart still merge.
+- **A cell marked as continuing a merge down rows is part of the cell above it when that one starts in the same column, covers as many columns and is merged itself, and the two start or end on the same grid line of the file.** The columns are compared as a reader sees them, so rows a hair apart can still merge; the grid lines are compared as the file has them. Word merges a continuation whose start or end lines up with the cell above, and shows one whose start and end are both off as a cell of its own, with its text, even at 20 twentieths of a point (checked in Word). No corpus document has such a cell.
 - **Otherwise it is a cell of its own.** LibreOffice reads a continuation that nothing began as a cell with its text. pandoc merges it into the cell above, whatever that is, and drops its text. The first loses nothing.
-- **Text in a merged-away cell is left out, with a warning that counts the cells.** LibreOffice and pandoc both leave it out, and no corpus document has any. Whether Word shows it has not been checked.
+- **Text in a merged-away cell is left out, with a warning that counts the cells.** Word does not show it either (checked in Word), nor do LibreOffice and pandoc, and no corpus document has any.
 - **The older merge across columns (`w:hMerge`) joins the cells and keeps the text of each.** LibreOffice does the same; pandoc ignores the element.
 - **A deleted row and a deleted cell (`w:cellDel`) are gone; a merge that is a tracked change (`w:cellMerge`) is made.** A hidden row (`w:hidden`) whose text is hidden too is left out.
 
