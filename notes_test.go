@@ -38,6 +38,20 @@ func fnOf(id int, content ...string) string {
 	return fmt.Sprintf(`<w:footnote w:id="%d">%s</w:footnote>`, id, strings.Join(content, ""))
 }
 
+// sect is the properties of a section that numbers its footnotes and its
+// endnotes as the given w:footnotePr and w:endnotePr contents say. Word takes
+// the numbering of notes from the sections alone.
+func sect(footnotePr, endnotePr string) string {
+	s := `<w:sectPr>`
+	if footnotePr != "" {
+		s += `<w:footnotePr>` + footnotePr + `</w:footnotePr>`
+	}
+	if endnotePr != "" {
+		s += `<w:endnotePr>` + endnotePr + `</w:endnotePr>`
+	}
+	return s + `<w:pgSz w:w="11906" w:h="16838"/></w:sectPr>`
+}
+
 // customRef is a reference whose mark is typed, not counted.
 func customRef(id int, mark string) string {
 	return fmt.Sprintf(`<w:r>%s<w:footnoteReference w:customMarkFollows="1" w:id="%d"/><w:t>%s</w:t></w:r>`, super, id, mark)
@@ -48,7 +62,7 @@ func TestNotes(t *testing.T) {
 	bullets := abs(0, lvl(0, 1, "bullet", "•", ""), lvl(1, 1, "bullet", "o", "")) + num(1, 0, "")
 	numbered := abs(0, lvl(0, 1, "decimal", "%1.", ""), lvl(1, 1, "bullet", "•", "")) + num(1, 0, "")
 	headings := docxtest.NormalStyle + docxtest.Style("H1", "heading 1", "", "", "")
-	sectionEnd := `<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>`
+	eachSect := `<w:numRestart w:val="eachSect"/>`
 	cases := []struct {
 		name string
 		doc  *docxtest.Doc
@@ -63,8 +77,8 @@ func TestNotes(t *testing.T) {
 			"One two.\n1 First.\ni At the end.\nThree.\n2 Second.\nFour.\n",
 		},
 		{
-			"the settings give the format and the first number",
-			docxtest.New().Settings(`<w:footnotePr><w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/></w:footnotePr><w:endnotePr><w:numFmt w:val="lowerLetter"/></w:endnotePr>`).
+			"the section gives the format and the first number",
+			docxtest.New().SectPr(sect(`<w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/>`, `<w:numFmt w:val="lowerLetter"/>`)).
 				Footnotes(fn(1, "First.") + fn(2, "Second.")).Endnotes(en(1, "End.")).
 				Body(para(r("A"), fnRef(1), r(" B"), enRef(1), r(" C"), fnRef(2))),
 			"A[^III] B[^a] C[^IV]\n\n[^III]: First.\n\n[^a]: End.\n\n[^IV]: Second.\n",
@@ -79,19 +93,60 @@ func TestNotes(t *testing.T) {
 		},
 		{
 			"two notes with one mark get different names, and keep their mark",
-			docxtest.New().Settings(`<w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr>`).
+			docxtest.New().SectPr(sect("", `<w:numFmt w:val="decimal"/>`)).
 				Footnotes(fn(1, "Foot.")).Endnotes(en(1, "End.")).
 				Body(para(r("A"), fnRef(1), r(" B"), enRef(1))),
 			"A[^1] B[^1-2]\n\n[^1]: Foot.\n\n[^1-2]: End.\n",
 			"A B\n1 Foot.\n1 End.\n",
 		},
 		{
-			"numbers that start again in each section",
-			docxtest.New().Settings(`<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>`).
+			"numbers that start again in each section do so after the paragraph that ends the section",
+			docxtest.New().SectPr(sect(eachSect, "")).
 				Footnotes(fn(1, "One.")+fn(2, "Two.")+fn(3, "Three.")).
-				Body(para(r("A"), fnRef(1)), docxtest.PPr(sectionEnd, r("B"), fnRef(2)), para(r("C"), fnRef(3))),
+				Body(para(r("A"), fnRef(1)), docxtest.PPr(sect(eachSect, ""), r("B"), fnRef(2)), para(r("C"), fnRef(3))),
 			"A[^1]\n\n[^1]: One.\n\nB[^2]\n\n[^2]: Two.\n\nC[^1-2]\n\n[^1-2]: Three.\n",
 			"A\n1 One.\nB\n2 Two.\nC\n1 Three.\n",
+		},
+		{
+			"the settings part does not number notes: Word ignores it",
+			docxtest.New().Settings(`<w:footnotePr><w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/></w:footnotePr><w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr>`).
+				Footnotes(fn(1, "First.")).Endnotes(en(1, "End.")).
+				Body(para(r("A"), fnRef(1), r(" B"), enRef(1))),
+			"A[^1] B[^i]\n\n[^1]: First.\n\n[^i]: End.\n",
+			"A B\n1 First.\ni End.\n",
+		},
+		{
+			"a section that does not start again numbers from its own first number plus every note before it",
+			docxtest.New().SectPr(sect(`<w:numStart w:val="5"/>`, "")).
+				Footnotes(fn(1, "A.")+fn(2, "B.")+fn(3, "C.")).
+				Body(para(r("One"), fnRef(1)), docxtest.PPr(sect("", ""), r("Two"), fnRef(2)), para(r("Three"), fnRef(3))),
+			"One[^1]\n\n[^1]: A.\n\nTwo[^2]\n\n[^2]: B.\n\nThree[^7]\n\n[^7]: C.\n",
+			"One\n1 A.\nTwo\n2 B.\nThree\n7 C.\n",
+		},
+		{
+			"a section that starts again numbers from 1, whatever its first number; the section after it counts every note before",
+			docxtest.New().SectPr(sect("", "")).
+				Footnotes(fn(1, "A.")+fn(2, "B.")+fn(3, "C.")+fn(4, "D.")).
+				Body(docxtest.PPr(sect(`<w:numStart w:val="3"/>`, ""), r("One"), fnRef(1)),
+					para(r("Two"), fnRef(2)), docxtest.PPr(sect(`<w:numStart w:val="7"/>`+eachSect, ""), r("Three"), fnRef(3)),
+					para(r("Four"), fnRef(4))),
+			"One[^3]\n\n[^3]: A.\n\nTwo[^1]\n\n[^1]: B.\n\nThree[^2]\n\n[^2]: C.\n\nFour[^4]\n\n[^4]: D.\n",
+			"One\n3 A.\nTwo\n1 B.\nThree\n2 C.\nFour\n4 D.\n",
+		},
+		{
+			"a first number of 0 numbers every note 0",
+			docxtest.New().SectPr(sect(`<w:numStart w:val="0"/>`, "")).Footnotes(fn(1, "A.") + fn(2, "B.")).
+				Body(para(r("One"), fnRef(1), r(" two"), fnRef(2))),
+			"One[^0] two[^0-2]\n\n[^0]: A.\n\n[^0-2]: B.\n",
+			"One two\n0 A.\n0 B.\n",
+		},
+		{
+			"paragraphs in a text box end no section",
+			docxtest.New().SectPr(sect(`<w:numStart w:val="5"/>`, "")).Footnotes(fn(1, "A.")+fn(2, "B.")).
+				Body(para(r("One"), fnRef(1), `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>`+docxtest.PPr(sect("", ""), r("Boxed."))+`</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`),
+					para(r("Two"), fnRef(2))),
+			"One[^5]\n\n[^5]: A.\n\nBoxed.\n\nTwo[^6]\n\n[^6]: B.\n",
+			"One\n5 A.\nBoxed.\nTwo\n6 B.\n",
 		},
 		{
 			"a custom mark is the name of its note, takes no number, and is not said twice",
@@ -113,12 +168,13 @@ func TestNotes(t *testing.T) {
 			"A () B C D E\n1 In brackets.\n2 With a full stop.\n3 (After a tab.)\n4 See () in the middle.\n5 With a slash.\n",
 		},
 		{
-			"a reference that is deleted or hidden is not there: no note and no number",
-			docxtest.New().Footnotes(fn(1, "Kept.") + fn(2, "DELETED") + fn(3, "HIDDEN") + fn(4, "Also kept.")).
+			"a deleted reference is not there: no note and no number; a hidden one takes its number and brings its note, as Word prints it",
+			docxtest.New().Footnotes(fn(1, "Kept.") + fn(2, "DELETED") + fn(3, "Hidden reference.") + fn(4, "Also kept.") + fnOf(5, p("‡ Hidden custom mark."))).
 				Body(para(r("A"), fnRef(1), `<w:del w:id="1" w:author="a" w:date="2026-01-05T10:00:00Z"><w:r><w:footnoteReference w:id="2"/></w:r></w:del>`,
-					`<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="3"/></w:r>`, r(" B"), fnRef(4))),
-			"A[^1] B[^2]\n\n[^1]: Kept.\n\n[^2]: Also kept.\n",
-			"A B\n1 Kept.\n2 Also kept.\n",
+					`<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="3"/></w:r>`, r(" B"), fnRef(4),
+					`<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="5"/><w:t>‡</w:t></w:r>`, r(" C"))),
+			"A[^1][^2] B[^3][^‡] C\n\n[^1]: Kept.\n\n[^2]: Hidden reference.\n\n[^3]: Also kept.\n\n[^‡]: Hidden custom mark.\n",
+			"A B C\n1 Kept.\n2 Hidden reference.\n3 Also kept.\n‡ Hidden custom mark.\n",
 		},
 		{
 			"a note referred to twice is written once; each reference still takes a number",
@@ -199,7 +255,7 @@ func TestNotes(t *testing.T) {
 		},
 		{
 			"formatting and line breaks in a note; a mark that Markdown could not take as a name",
-			docxtest.New().Settings(`<w:footnotePr><w:numFmt w:val="none"/></w:footnotePr>`).
+			docxtest.New().SectPr(sect(`<w:numFmt w:val="none"/>`, "")).
 				Footnotes(fnOf(1, `<w:p><w:r><w:footnoteRef/></w:r>`+docxtest.RPr(`<w:i/>`, "Ibid.")+r(", at 4.")+`<w:r><w:br/></w:r>`+r("[sic]")+`</w:p>`) + fn(2, "No mark.") +
 					fnOf(3, p("x y] The mark has a space and a bracket."))).
 				Body(para(r("A"), fnRef(1), r(" B"), fnRef(2), r(" C"), customRef(3, "x y]"))),
@@ -232,7 +288,7 @@ func TestNotes(t *testing.T) {
 // What a caller of Blocks sees of a note.
 func TestNoteBlocks(t *testing.T) {
 	styles := docxtest.NormalStyle + docxtest.Style("H1", "heading 1", "", "", "")
-	doc := mustOpen(t, docxtest.New().Styles(styles).Settings(`<w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr>`).
+	doc := mustOpen(t, docxtest.New().Styles(styles).SectPr(sect("", `<w:numFmt w:val="decimal"/>`)).
 		Footnotes(fnOf(1, `<w:p><w:r><w:footnoteRef/></w:r>`+r(" First.")+`</w:p>`, p("Second."))).Endnotes(en(1, "End.")).
 		Body(docxtest.PStyle("H1", "Terms"), para(r("One"), fnRef(1), r(" two"), enRef(1), r("."))).Bytes())
 	bs := blocksOf(t, doc)
@@ -349,22 +405,16 @@ func TestNoteWarnings(t *testing.T) {
 		},
 		{
 			"numbers that start again on each page are counted through the document",
-			docxtest.New().Settings(`<w:footnotePr><w:numRestart w:val="eachPage"/></w:footnotePr>`).Footnotes(fn(1, "One.")+fn(2, "Two.")).
+			docxtest.New().SectPr(sect(`<w:numRestart w:val="eachPage"/>`, "")).Footnotes(fn(1, "One.")+fn(2, "Two.")).
 				Body(para(r("A"), fnRef(1)), para(`<w:r><w:br w:type="page"/></w:r>`, r("B"), fnRef(2))).Bytes(),
 			"A[^1]\n\n[^1]: One.\n\nB[^2]\n\n[^2]: Two.\n",
 			undocx.WarnNoteMarks,
 		},
 		{
 			"a number format that is not known is written in decimal",
-			docxtest.New().Settings(`<w:footnotePr><w:numFmt w:val="thaiCounting"/></w:footnotePr>`).Footnotes(fn(1, "One.")).Body(para(r("A"), fnRef(1))).Bytes(),
+			docxtest.New().SectPr(sect(`<w:numFmt w:val="thaiCounting"/>`, "")).Footnotes(fn(1, "One.")).Body(para(r("A"), fnRef(1))).Bytes(),
 			"A[^1]\n\n[^1]: One.\n",
 			undocx.WarnNumberFormat,
-		},
-		{
-			"settings that cannot be read leave the usual numbering",
-			docxtest.New().Settings(`<w:footnotePr><w:numFmt w:val="upperRoman"/></w:footnotePr></w:settings><oops`).Footnotes(fn(1, "One.")).Body(para(r("A"), fnRef(1))).Bytes(),
-			"A[^I]\n\n[^I]: One.\n",
-			undocx.WarnSettings,
 		},
 	}
 	for _, c := range cases {
@@ -509,12 +559,13 @@ func TestNoteTime(t *testing.T) {
 	}
 }
 
-// FuzzNotes reads a document whose main part, footnotes, endnotes and
-// settings are arbitrary bytes inside a sound package.
+// FuzzNotes reads a document whose main part, footnotes and endnotes are
+// arbitrary bytes inside a sound package.
 func FuzzNotes(f *testing.F) {
-	seed := docxtest.New().Settings(`<w:footnotePr><w:numFmt w:val="chicago"/><w:numRestart w:val="eachSect"/></w:footnotePr>`).
+	seed := docxtest.New().SectPr(sect(`<w:numFmt w:val="chicago"/><w:numStart w:val="2147483647"/>`, `<w:numRestart w:val="eachSect"/>`)).
 		Footnotes(fn(1, "One.")+fnOf(2, p("* Two."), tbl(2, tr(tc("a"), tc("b"))), p(""))+fn(3, "Three.")).Endnotes(en(1, "End.")).
-		Body(para(r("A"), fnRef(1), customRef(2, "*"), enRef(1)), tbl(2, tr(tcPr("", para(r("c"), fnRef(3))), tc("d"))), p(""))
+		Body(docxtest.PPr(sect(`<w:numStart w:val="0"/>`, `<w:numFmt w:val="decimal"/>`), r("A"), fnRef(1), customRef(2, "*"), enRef(1)),
+			tbl(2, tr(tcPr("", para(r("c"), fnRef(3))), tc("d"))), p(""))
 	entries := seed.Entries()
 	part := func(name string) int {
 		for i, e := range entries {
@@ -525,12 +576,12 @@ func FuzzNotes(f *testing.F) {
 		f.Fatalf("no part %s", name)
 		return 0
 	}
-	main, settings, foot, end := part("word/document.xml"), part("word/settings.xml"), part("word/footnotes.xml"), part("word/endnotes.xml")
-	f.Add(entries[main].Data, entries[foot].Data, entries[end].Data, entries[settings].Data)
-	f.Add(entries[main].Data, entries[foot].Data[:len(entries[foot].Data)/2], []byte(nil), []byte(`<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:endnotePr><w:numStart w:val="2147483647"/></w:endnotePr></w:settings>`))
-	f.Fuzz(func(t *testing.T, document, footnotes, endnotes, set []byte) {
+	main, foot, end := part("word/document.xml"), part("word/footnotes.xml"), part("word/endnotes.xml")
+	f.Add(entries[main].Data, entries[foot].Data, entries[end].Data)
+	f.Add(entries[main].Data, entries[foot].Data[:len(entries[foot].Data)/2], []byte(nil))
+	f.Fuzz(func(t *testing.T, document, footnotes, endnotes []byte) {
 		e := append([]docxtest.Entry(nil), entries...)
-		e[main].Data, e[foot].Data, e[end].Data, e[settings].Data = document, footnotes, endnotes, set
+		e[main].Data, e[foot].Data, e[end].Data = document, footnotes, endnotes
 		doc, err := open(docxtest.Zip(e...), undocx.Options{Limits: undocx.Limits{MaxDepth: 64, MaxTokenBytes: 1 << 16, MaxPartBytes: 1 << 20}})
 		if err != nil {
 			return

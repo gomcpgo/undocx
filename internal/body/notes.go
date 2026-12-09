@@ -69,9 +69,14 @@ type noteMark struct {
 type noteState struct {
 	parts  [2]map[int][]model.Block
 	loaded [2]bool
-	// count is the notes numbered so far, since the numbers last started
-	// again.
-	count [2]int
+	// sections is how each section numbers its notes, read the first time
+	// a note is numbered, and section the index of the section being read.
+	sections       wml.Sections
+	sectionsLoaded bool
+	section        int
+	// count is the notes numbered so far in the document, and inSection
+	// those numbered in the section being read.
+	count, inSection [2]int
 	// seen is the notes handed on, with what they are called.
 	seen map[noteKey]noteMark
 	// used is the names given out, and next the number to add to a name
@@ -100,7 +105,9 @@ type customMark struct {
 // reference handles w:footnoteReference and w:endnoteReference: the place
 // in the text where a note is referred to.
 func (w *walker) reference(p *para, el xml.StartElement, kind noteKind) error {
-	if w.cfg.OpenNotes == nil || !w.shown(p) {
+	// A reference in hidden text is made: Word gives it its number and
+	// prints its note, though not its mark.
+	if w.cfg.OpenNotes == nil || !w.present(p) {
 		return nil
 	}
 	if err := w.endMark(p); err != nil {
@@ -154,7 +161,10 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 		// A reference takes its number whether or not its note can be
 		// found, and whether or not it is the first to its note, so that
 		// the marks after it stay right.
-		mark = w.nextMark(kind)
+		var err error
+		if mark, err = w.nextMark(kind); err != nil {
+			return err
+		}
 	}
 	if prior, again := n.seen[key]; again && ok {
 		// A note referred to a second time is not written twice: the
@@ -195,40 +205,59 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 }
 
 // nextMark returns the mark of the next note that is numbered.
-func (w *walker) nextMark(kind noteKind) string {
+//
+// Word numbers notes by what the section they are in states, and these
+// rules are what it does, found by building documents for the purpose:
+// a section that starts again numbers its notes from 1 whatever its w:start
+// says; any other section numbers a note by its own w:start plus the count
+// of every note before it in the document, those of sections that started
+// again included; and a w:start of 0 numbers every note 0.
+func (w *walker) nextMark(kind noteKind) (string, error) {
 	n := &w.notes
-	props, format := w.cfg.Footnotes, "decimal"
+	if !n.sectionsLoaded {
+		n.sectionsLoaded = true
+		if w.cfg.Sections != nil {
+			s, err := w.cfg.Sections()
+			if err != nil {
+				return "", err
+			}
+			n.sections = s
+		}
+	}
+	sec := n.sections.At(n.section)
+	props, format := sec.Footnotes, "decimal"
 	if kind == endnote {
-		// Word numbers endnotes i, ii, iii when the document does not say.
-		props, format = w.cfg.Endnotes, "lowerRoman"
+		// Word numbers endnotes i, ii, iii when the section does not say.
+		props, format = sec.Endnotes, "lowerRoman"
 	}
 	if props.Format != "" {
 		format = props.Format
 	}
+	num := -1 // past the largest number Word writes: no mark
+	switch {
+	case props.Restart == wml.RestartSection:
+		num = 1 + n.inSection[kind]
+	case props.Start == 0:
+		num = 0
+	case props.Start <= numfmt.Max-n.count[kind]:
+		num = props.Start + n.count[kind]
+	}
 	if props.Restart == wml.RestartPage {
 		n.byPage[kind]++
 	}
-	num := -1 // past the largest number Word writes: no mark
-	if props.Start <= numfmt.Max-n.count[kind] {
-		num = props.Start + n.count[kind]
-	}
 	n.count[kind]++
+	n.inSection[kind]++
 	s, known := numfmt.Format(num, format, props.Custom)
 	if !known {
 		n.formats[format]++
 	}
-	return cleanLabel(s)
+	return cleanLabel(s), nil
 }
 
-// sectionEnd starts the numbers again where the document asks for that in
-// each section.
+// sectionEnd moves the numbering of notes on to the next section.
 func (w *walker) sectionEnd() {
-	if w.cfg.Footnotes.Restart == wml.RestartSection {
-		w.notes.count[footnote] = 0
-	}
-	if w.cfg.Endnotes.Restart == wml.RestartSection {
-		w.notes.count[endnote] = 0
-	}
+	w.notes.section++
+	w.notes.inSection = [2]int{}
 }
 
 // name returns a name for a note with the given mark that no other note of
