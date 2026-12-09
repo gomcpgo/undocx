@@ -55,12 +55,33 @@ type row struct {
 	depth int
 	props wml.RowProps
 	cells []cell
+	// change is the tracked change the row is, or the cell it stands in,
+	// when changes are shown.
+	change model.Change
 }
 
 type cell struct {
 	depth  int
 	props  wml.CellProps
 	blocks []model.Block
+	// change is the tracked change the cell is, or its row, when changes
+	// are shown. Its text belongs to it.
+	change model.Change
+}
+
+// rowChange returns the change a row or a cell is, when changes are shown:
+// a deletion or an insertion, or else the change of what it stands in.
+func (w *walker) rowChange(deleted, inserted bool, rev wml.Revision, outer model.Change) model.Change {
+	if w.cfg.Changes != Show {
+		return model.Change{}
+	}
+	switch {
+	case deleted:
+		return model.Change{Kind: model.Deleted, Author: rev.Author, Date: rev.Date}
+	case inserted:
+		return model.Change{Kind: model.Inserted, Author: rev.Author, Date: rev.Date}
+	}
+	return outer
 }
 
 // gridRow is a row that has been read, with its cells on the grid of
@@ -121,7 +142,7 @@ func (w *walker) endRow(t *table) {
 	col, across := r.props.Before, false
 	for i := range r.cells {
 		c := &r.cells[i]
-		if c.props.Deleted {
+		if w.cfg.Changes.gone(model.Deleted) && c.props.Deleted || w.cfg.Changes.gone(model.Inserted) && c.props.Inserted {
 			continue
 		}
 		span := max(c.props.Span, 1)

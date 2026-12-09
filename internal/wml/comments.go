@@ -80,19 +80,30 @@ func ParseTime(s string) time.Time {
 // (w:commentReference): the place Word anchors a comment, and without which
 // Word neither shows a comment nor counts it.
 type CommentRefs struct {
-	// Live gives each comment that the text refers to outside deleted and
-	// moved-away text the place of its first such reference, counted from 0
+	// Live gives each comment that the text refers to outside the changes
+	// that are gone the place of its first such reference, counted from 0
 	// across the parts in the order they were read. Word removes a comment
-	// whose reference is deleted when the deletion is accepted.
+	// whose reference is deleted when the deletion is accepted, and one whose
+	// reference was inserted when the insertion is rejected.
 	Live map[string]int
 	// Any holds each comment the text refers to, deleted or not.
 	Any map[string]bool
 	n   int
+	// gone is the elements whose content is not part of the text as it is
+	// read: w:del and w:moveFrom with the changes accepted.
+	gone map[string]bool
 }
 
-// NewCommentRefs returns an empty CommentRefs.
-func NewCommentRefs() *CommentRefs {
-	return &CommentRefs{Live: map[string]int{}, Any: map[string]bool{}}
+// NewCommentRefs returns an empty CommentRefs. gone names the elements of
+// tracked changes whose content is not part of the text as it is read:
+// "del" and "moveFrom" when changes are accepted, "ins" and "moveTo" when
+// they are rejected, none when they are shown.
+func NewCommentRefs(gone ...string) *CommentRefs {
+	r := &CommentRefs{Live: map[string]int{}, Any: map[string]bool{}, gone: map[string]bool{}}
+	for _, g := range gone {
+		r.gone[g] = true
+	}
+	return r
 }
 
 // CommentRefAttrs reports the elements whose attributes CommentRefs.Read
@@ -123,8 +134,8 @@ func (r *CommentRefs) Read(x *xmlstream.Reader) error {
 				continue
 			}
 			switch el.Name.Local {
-			case "del", "moveFrom":
-				if deleted == 0 {
+			case "del", "moveFrom", "ins", "moveTo":
+				if deleted == 0 && r.gone[el.Name.Local] {
 					deleted = x.Depth()
 				}
 			case "commentReference":
