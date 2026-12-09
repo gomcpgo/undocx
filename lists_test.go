@@ -32,6 +32,8 @@ func labels(t *testing.T, d *docxtest.Doc) []string {
 
 func TestNumbering(t *testing.T) {
 	decimal3 := abs(0, lvl(0, 1, "decimal", "%1.", ""), lvl(1, 1, "lowerLetter", "%1.%2", ""), lvl(2, 1, "lowerRoman", "%1.%2.%3", ""))
+	two := abs(0, lvl(0, 1, "decimal", "%1.", ""), lvl(1, 1, "lowerLetter", "%2)", ""))
+	three := abs(0, lvl(0, 1, "decimal", "%1.", ""), lvl(1, 1, "lowerLetter", "%2)", ""), lvl(2, 1, "lowerRoman", "%3.", ""))
 	cases := []struct {
 		name string
 		doc  *docxtest.Doc
@@ -72,15 +74,39 @@ func TestNumbering(t *testing.T) {
 			[]string{"I.|a", "|b", "1.1.1|c", "1.1.2|d"},
 		},
 		{
-			"the level comes from the w:pStyle tie when the style gives no level",
-			docxtest.New().Styles(docxtest.NormalStyle+
-				style("H1", "heading 1", "Normal", `<w:numPr><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/>`, "")+
-				style("H2", "heading 2", "Normal", `<w:numPr><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="1"/>`, "")+
-				style("H2b", "Sub heading", "H2", "", "")).
-				Numbering(abs(0, lvl(0, 1, "decimal", "%1", `<w:pStyle w:val="H1"/>`), lvl(1, 1, "decimal", "%1.%2", `<w:pStyle w:val="H2"/>`))+num(1, 0, "")).
-				Body(docxtest.PStyle("H1", "a"), docxtest.PStyle("H2", "b"), docxtest.PStyle("H2b", "c"),
-					ppr(`<w:pStyle w:val="H2"/><w:numPr><w:ilvl w:val="0"/></w:numPr>`, r("d")), docxtest.PStyle("H2", "e")),
-			[]string{"1|a", "1.1|b", "1.2|c", "2|d", "2.1|e"},
+			"the level of a paragraph numbered through its style is the style's own w:ilvl, 0 when it has none; a level tied to the style (w:pStyle) is not used, as in Word",
+			tieDoc(),
+			[]string{"1.|top", "2.|SA x", "3.|SA y", "1.|top", "a)|SB x", "b)|SB y", "1.|top", "i.|SC x", "ii.|SC y"},
+		},
+		{
+			"a paragraph past the last level a list defines counts as the level after the previous paragraph's, with no label",
+			docxtest.New().Numbering(two+num(1, 0, "")).Body(pnum(1, 0, "One"), pnum(1, 4, "Five"), pnum(1, 1, "Sub"), pnum(1, 0, "Two")),
+			[]string{"1.|One", "|Five", "b)|Sub", "2.|Two"},
+		},
+		{
+			"first in its list, it counts as the first level; after the deepest level, it counts nothing",
+			docxtest.New().Numbering(two+num(1, 0, "")).Body(pnum(1, 4, "Five"), pnum(1, 0, "One"), pnum(1, 1, "Sub"), pnum(1, 4, "Five again"), pnum(1, 1, "Sub again"), pnum(1, 0, "Two")),
+			[]string{"|Five", "2.|One", "a)|Sub", "|Five again", "b)|Sub again", "3.|Two"},
+		},
+		{
+			"past the last level after the deepest, and twice running: the second counts after the first",
+			docxtest.New().Numbering(three+num(1, 0, "")+num(2, 0, "")).
+				Body(pnum(1, 0, "One"), pnum(1, 1, "Sub"), pnum(1, 2, "Deep"), pnum(1, 5, "Six"), pnum(1, 2, "Deep again"), pnum(1, 1, "Sub again"), pnum(1, 0, "Two"),
+					pnum(2, 1, "Sub"), pnum(2, 5, "Six"), pnum(2, 5, "Six again"), pnum(2, 2, "Deep"), pnum(2, 0, "Three"), pnum(2, 5, "Six"), pnum(2, 1, "Sub")),
+			[]string{"1.|One", "a)|Sub", "i.|Deep", "|Six", "ii.|Deep again", "b)|Sub again", "2.|Two",
+				"a)|Sub", "|Six", "|Six again", "ii.|Deep", "3.|Three", "|Six", "b)|Sub"},
+		},
+		{
+			"a level inside the list that the list leaves out counts as itself, with no label",
+			docxtest.New().Numbering(abs(0, lvl(0, 1, "decimal", "%1.", ""), lvl(2, 1, "lowerRoman", "%3.", ""))+num(1, 0, "")).
+				Body(pnum(1, 0, "One"), pnum(1, 1, "Gap"), pnum(1, 2, "Deep"), pnum(1, 2, "Deep again"), pnum(1, 1, "Gap again"), pnum(1, 2, "Deep"), pnum(1, 0, "Two")),
+			[]string{"1.|One", "|Gap", "i.|Deep", "ii.|Deep again", "|Gap again", "i.|Deep", "2.|Two"},
+		},
+		{
+			"numbered paragraphs in text boxes are counted apart from the text, all the text boxes as one sequence",
+			docxtest.New().Numbering(three+num(1, 0, "")).
+				Body(pnum(1, 0, "One"), para(r("Anchor."), vmlBox(pnum(1, 0, "Box one"))), pnum(1, 0, "Two"), para(r("Second anchor."), vmlBox(pnum(1, 0, "Box two"))), pnum(1, 0, "Three")),
+			[]string{"1.|One", "|Anchor.", "1.|Box one", "2.|Two", "|Second anchor.", "2.|Box two", "3.|Three"},
 		},
 		{
 			"a paragraph whose mark is deleted joins the next and takes no number",
@@ -211,4 +237,31 @@ func TestListMarkdown(t *testing.T) {
 			t.Errorf("%s:\ngot\n%s\nwant\n%s", c.name, got, c.want)
 		}
 	}
+}
+
+// tieDoc builds three lists, as the document checked in Word does. In each,
+// the second level is tied to a style (w:pStyle in the level), and the
+// style's own w:numPr names the list with no w:ilvl, with 1, or with 2. Each
+// list starts with a paragraph numbered directly at the first level.
+func tieDoc() *docxtest.Doc {
+	cases := []struct{ style, ilvl string }{{"SA", ""}, {"SB", "1"}, {"SC", "2"}}
+	styles, numbering, body := docxtest.NormalStyle, "", ""
+	for i, c := range cases {
+		ilvl := ""
+		if c.ilvl != "" {
+			ilvl = `<w:ilvl w:val="` + c.ilvl + `"/>`
+		}
+		styles += style(c.style, c.style, "Normal", `<w:numPr>`+ilvl+`<w:numId w:val="`+string(rune('1'+i))+`"/></w:numPr>`, "")
+		numbering += abs(i, lvl(0, 1, "decimal", "%1.", ""), lvl(1, 1, "lowerLetter", "%2)", `<w:pStyle w:val="`+c.style+`"/>`), lvl(2, 1, "lowerRoman", "%3.", ""))
+		body += pnum(i+1, 0, "top") + docxtest.PStyle(c.style, c.style+" x") + docxtest.PStyle(c.style, c.style+" y")
+	}
+	for i := range cases {
+		numbering += num(i+1, i, "")
+	}
+	return docxtest.New().Styles(styles).Numbering(numbering).Body(body)
+}
+
+// vmlBox is a run holding a text box in VML.
+func vmlBox(content string) string {
+	return `<w:r><w:pict><v:shape><v:textbox><w:txbxContent>` + content + `</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
 }

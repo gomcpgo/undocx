@@ -120,6 +120,10 @@ type walker struct {
 	headings []heading
 	path     []string
 	lists    *lists
+	// boxLists counts the numbered paragraphs of text boxes, which Word
+	// counts apart from the others. lists is boxLists while a text box is
+	// read.
+	boxLists *lists
 
 	// carry is the content of a paragraph that runs on into the next: one
 	// whose paragraph mark is a tracked deletion, or a drop cap.
@@ -727,10 +731,19 @@ func (w *walker) textBox(p *para) error {
 		return true
 	}
 	w.cell, w.carry, w.pending = nil, nil, nil
+	// Word counts the numbered paragraphs of text boxes apart from those
+	// of the text: all the text boxes are one sequence, the text another.
+	lists := w.lists
+	if w.boxLists == nil {
+		w.boxLists = newLists(w.cfg.Numbering, w.cfg.Styles)
+	}
+	w.lists = w.boxLists
 	w.box++
 	err := w.readBlocks(w.x.Depth())
 	w.flushCarry()
 	w.box--
+	w.lists = lists
+	w.lists.take(w.boxLists)
 	w.out, w.cell, w.carry, w.pending = out, in, carry, pending
 	return err
 }
