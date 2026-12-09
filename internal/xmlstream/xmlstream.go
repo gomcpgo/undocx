@@ -8,6 +8,9 @@
 //   - mc:AlternateContent is resolved to one of its branches, so that content
 //     stored twice for old and new readers is seen once.
 //
+// A Reader can also be quick (Options.Quick), for a pass that looks for a few
+// elements: it then finds the tags without decoding the text.
+//
 // It knows nothing about any particular document format.
 package xmlstream
 
@@ -42,6 +45,14 @@ type Options struct {
 	// requires is understood; otherwise the mc:Fallback is. With a nil
 	// Understood the fallback is always taken.
 	Understood func(namespace string) bool
+	// Quick, when set, makes the Reader quick for a pass that looks for a
+	// few elements and reads little of them. Text is passed over and never
+	// returned, the XML is checked only as far as finding its tags needs,
+	// and a start tag has its attributes only when Quick returns true for
+	// its name (Transitional namespace, as Token returns it) or when it
+	// declares a namespace. The tags are otherwise those a Reader without
+	// Quick returns.
+	Quick func(name xml.Name) bool
 }
 
 // Reader reads tokens from one part.
@@ -53,6 +64,7 @@ type Reader struct {
 	depth  int
 	count  int
 	strict bool
+	quick  *quick // set when Options.Quick is
 
 	// scope holds the namespace prefixes in force, innermost last.
 	scope []binding
@@ -80,6 +92,9 @@ func New(ctx context.Context, r io.Reader, opt Options) *Reader {
 	}
 	if opt.MaxTokenBytes <= 0 {
 		opt.MaxTokenBytes = 32 << 20
+	}
+	if opt.Quick != nil {
+		return &Reader{ctx: ctx, opt: opt, quick: newQuick(decode(r), opt.MaxTokenBytes)}
 	}
 	g := &guard{max: opt.MaxTokenBytes}
 	g.r = decode(r)
@@ -118,8 +133,10 @@ func (r *Reader) Token() (xml.Token, error) {
 				}
 				continue
 			}
-			r.normalise(&t)
-			return t, nil
+			if r.normalise(&t) {
+				return t, nil
+			}
+			return tok, nil // unchanged: not boxed again
 		case xml.EndElement:
 			if n := len(r.hidden); n > 0 && r.hidden[n-1] == r.depth+1 {
 				r.hidden = r.hidden[:n-1]
@@ -128,8 +145,11 @@ func (r *Reader) Token() (xml.Token, error) {
 				}
 				continue
 			}
-			t.Name.Space = r.mapNS(t.Name.Space)
-			return t, nil
+			if s := r.mapNS(t.Name.Space); s != t.Name.Space {
+				t.Name.Space = s
+				return t, nil
+			}
+			return tok, nil
 		case xml.CharData:
 			return t, nil
 		}
@@ -176,7 +196,13 @@ func (r *Reader) raw() (xml.Token, error) {
 			return nil, err
 		}
 	}
-	tok, err := r.dec.Token()
+	var tok xml.Token
+	var err error
+	if r.quick != nil {
+		tok, err = r.quickToken()
+	} else {
+		tok, err = r.dec.Token()
+	}
 	if err != nil {
 		if err == io.EOF {
 			if r.depth > 0 {
@@ -188,8 +214,11 @@ func (r *Reader) raw() (xml.Token, error) {
 		if errors.As(err, &lim) {
 			return nil, lim
 		}
-		if r.guard.err != nil {
+		if r.guard != nil && r.guard.err != nil {
 			return nil, r.guard.err
+		}
+		if errors.Is(err, diag.ErrDamaged) {
+			return nil, err
 		}
 		return nil, diag.Damaged("%v", err)
 	}
@@ -200,7 +229,7 @@ func (r *Reader) raw() (xml.Token, error) {
 			return nil, &diag.LimitError{What: "XML nesting depth", Limit: int64(r.opt.MaxDepth)}
 		}
 		for _, a := range t.Attr {
-			if a.Name.Space == "xmlns" {
+			if a.Name.Space == "xmlns" && r.quick == nil { // quickToken adds its own
 				r.scope = append(r.scope, binding{r.depth, a.Name.Local, a.Value})
 			}
 		}
@@ -268,13 +297,18 @@ func (r *Reader) understands(t xml.StartElement) bool {
 	return true
 }
 
-func (r *Reader) normalise(t *xml.StartElement) {
-	t.Name.Space = r.mapNS(t.Name.Space)
+// normalise maps the namespaces of a start tag to their Transitional names.
+// The attributes are changed in place, in the array the tag shares with any
+// copy of it; it reports whether the name of the element changed.
+func (r *Reader) normalise(t *xml.StartElement) bool {
+	s := t.Name.Space
+	t.Name.Space = r.mapNS(s)
 	for i := range t.Attr {
 		if s := t.Attr[i].Name.Space; s != "" && s != "xmlns" {
 			t.Attr[i].Name.Space = r.mapNS(s)
 		}
 	}
+	return t.Name.Space != s
 }
 
 func (r *Reader) mapNS(ns string) string {
