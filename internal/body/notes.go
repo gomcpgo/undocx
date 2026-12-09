@@ -169,7 +169,7 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 	if prior, again := n.seen[key]; again && ok {
 		// A note referred to a second time is not written twice: the
 		// reference names the note that is there.
-		p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: prior.name, Commented: w.commented()})
+		p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: prior.name, Commented: w.commented(), Change: w.change(p)})
 		return nil
 	}
 	if !ok {
@@ -195,7 +195,7 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 	}
 	name := n.name(mark)
 	n.seen[key] = noteMark{mark, name}
-	p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: name, Commented: w.commented()})
+	p.inlines = append(p.inlines, model.Inline{Kind: model.NoteRef, Text: mark, Note: name, Commented: w.commented(), Change: w.change(p)})
 	w.pending = append(w.pending, model.Block{
 		Kind:  model.Note,
 		Label: mark,

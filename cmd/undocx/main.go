@@ -1,9 +1,9 @@
 // Command undocx inspects Word documents.
 //
 //	undocx info [-json] [-review] file.docx
-//	undocx markdown [-toc] [-placeholders] [-no-comments] [-max BYTES] [-warnings] file.docx
-//	undocx text [-toc] [-placeholders] [-no-comments] [-warnings] file.docx
-//	undocx blocks [-toc] [-no-comments] file.docx
+//	undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-max BYTES] [-warnings] file.docx
+//	undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-warnings] file.docx
+//	undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] file.docx
 package main
 
 import (
@@ -55,9 +55,9 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: undocx info [-json] [-review] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx markdown [-toc] [-placeholders] [-no-comments] [-max BYTES] [-warnings] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx text [-toc] [-placeholders] [-no-comments] [-warnings] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx blocks [-toc] [-no-comments] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-max BYTES] [-warnings] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-warnings] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] file.docx")
 	os.Exit(64)
 }
 
@@ -146,12 +146,40 @@ func info(ctx context.Context, args []string) error {
 		if r.TrackedChanges {
 			changes = "yes"
 		}
+		if r.TrackedChanges {
+			changes = fmt.Sprintf("%d (%d insertions, %d deletions, %d moves, %d formatting)", r.Changes, r.Insertions, r.Deletions, r.Moves, r.Formatting)
+		}
 		row("Tracked changes", changes)
+		for _, a := range r.Authors {
+			name := a.Name
+			if name == "" {
+				name = "(no name)"
+			}
+			row("  by", fmt.Sprintf("%s: %d", name, a.Changes))
+		}
 	}
 	for _, w := range out.Warnings {
 		fmt.Printf("warning [%s]: %s\n", w.Code, w.Message)
 	}
 	return nil
+}
+
+// changesFlag adds the flag -changes to a set, and returns what it says.
+func changesFlag(fs *flag.FlagSet) func() undocx.ChangeMode {
+	s := fs.String("changes", "accept", "how to read tracked changes: accept, show (as marks) or reject")
+	return func() undocx.ChangeMode {
+		switch *s {
+		case "accept":
+			return undocx.AcceptAll
+		case "show":
+			return undocx.ShowMarkup
+		case "reject":
+			return undocx.RejectAll
+		}
+		fmt.Fprintf(os.Stderr, "-changes: %q is not accept, show or reject\n", *s)
+		os.Exit(2)
+		return 0
+	}
 }
 
 // convert writes the document to standard output as Markdown or plain text.
@@ -160,6 +188,7 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 	toc := fs.Bool("toc", false, "keep the generated table of contents")
 	placeholders := fs.Bool("placeholders", false, "keep the prompts of content controls that are not filled in")
 	noComments := fs.Bool("no-comments", false, "leave out the comments")
+	changes := changesFlag(fs)
 	maxBytes := fs.Int("max", 0, "stop after about this many bytes (Markdown only)")
 	warnings := fs.Bool("warnings", false, "print warnings to standard error")
 	fs.Parse(args)
@@ -173,7 +202,7 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 	defer doc.Close()
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
-	read := undocx.ReadOptions{TOC: *toc, Placeholders: *placeholders, OmitComments: *noComments}
+	read := undocx.ReadOptions{TOC: *toc, Placeholders: *placeholders, OmitComments: *noComments, TrackedChanges: changes()}
 	if markdown {
 		err = doc.WriteMarkdown(ctx, out, undocx.MarkdownOptions{ReadOptions: read, MaxBytes: *maxBytes})
 	} else {
@@ -196,6 +225,7 @@ func blocks(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blocks", flag.ExitOnError)
 	toc := fs.Bool("toc", false, "keep the generated table of contents")
 	noComments := fs.Bool("no-comments", false, "leave out the comments")
+	changes := changesFlag(fs)
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		usage()
@@ -208,7 +238,7 @@ func blocks(ctx context.Context, args []string) error {
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
 	enc := json.NewEncoder(out)
-	for b, err := range doc.Blocks(ctx, undocx.ReadOptions{TOC: *toc, OmitComments: *noComments}) {
+	for b, err := range doc.Blocks(ctx, undocx.ReadOptions{TOC: *toc, OmitComments: *noComments, TrackedChanges: changes()}) {
 		if err != nil {
 			return err
 		}

@@ -10,17 +10,17 @@ What works today:
 - Opening the package safely: limits on the number and size of parts, on compression ratio, and on XML depth and token size.
 - Document properties: title, author, dates, revision, and the page and word counts the file records.
 - Transitional and Strict documents alike.
-- The text as Markdown or plain text, read as Word shows it with tracked changes accepted: deleted and hidden text left out, moved text once, text boxes once.
+- The text as Markdown or plain text, read as Word shows it with tracked changes accepted: deleted and hidden text left out, moved text once, text boxes once. Or with the changes rejected, or shown as marks in CriticMarkup, each with who made it and when: `The fee is {~~100~>250~~}{>>Ann Lee, 2026-01-05<<} dollars.`
 - Headings by outline level and built-in style name, so documents in any language and with renamed styles work.
 - Bold, italic, strike-through, superscript, subscript and code; links; the cached results of fields.
 - Lists and numbered headings with the labels Word displays, counted the way Word counts: `4.2`, `(b)`, `iii.`, `Article VII`, continued across interruptions and restarted where Word restarts them. Bullets and plain `1.` lists become Markdown lists; other labels are kept as text, so "see clause 4.2" still means something.
 - Tables with their cells where a reader sees them: merged cells, tables in cells, header rows, and the hair-wide columns Word leaves in a grid folded away. A pipe table in Markdown, or an HTML table where cells are merged; a line for each row with tabs between cells in plain text. A table that only frames text is written as that text.
 - Footnotes and endnotes as Markdown footnotes, under the marks Word shows (`[^3]`, `[^iv]`, `[^*]`), so "see note 12 above" still points at note 12. A note is written straight after the paragraph or table that refers to it, not at the end, so a piece cut out of the document keeps its notes.
 - Comments where Word anchors them, with author, day, replies and the resolved state, in CriticMarkup: `{==the text==}{>>Ann Lee, 2026-02-01: the comment<<}`. In plain text a comment is a line after its paragraph. `ReadOptions.OmitComments` leaves them out.
-- Whether a document has comments or tracked changes that nobody has dealt with (`Review`).
+- Whether a document has comments or tracked changes that nobody has dealt with, and how many changes of each kind and by whom, counted as Word lists them (`Review`).
 - Each block with the headings it stands under, for citations and for cutting a document into chunks. A table is one block with its rows and cells; a very long one comes in parts. A note is a block of its own, and a comment is part of the block it is about.
 
-Not yet: form fields, images, equations, and tracked changes shown as marks or rejected.
+Not yet: form fields, images and equations.
 
 ```go
 doc, err := undocx.OpenFile(ctx, "contract.docx", undocx.Options{})
@@ -40,9 +40,10 @@ info := doc.Info()
 fmt.Println(info.Title, info.Author, info.Modified)
 
 review, err := doc.Review(ctx) // reads the document through
-fmt.Println(review.Comments, review.TrackedChanges)
+fmt.Println(review.Comments, review.Changes, review.Authors)
 
 md, err := doc.Markdown(ctx, undocx.MarkdownOptions{})
+shown, err := doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{TrackedChanges: undocx.ShowMarkup}})
 
 for block, err := range doc.Blocks(ctx, undocx.ReadOptions{}) {
 	if err != nil {
@@ -59,6 +60,8 @@ Title:            Supply Agreement
 Author:           Ann Lee
 Modified:         2026-02-03T17:30:00Z
 $ go run ./cmd/undocx markdown contract.docx
+$ go run ./cmd/undocx markdown -changes show contract.docx     # or reject; accept is the default
+$ go run ./cmd/undocx info -review contract.docx
 $ go run ./cmd/undocx text contract.docx
 ```
 

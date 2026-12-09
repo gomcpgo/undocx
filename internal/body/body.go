@@ -84,6 +84,54 @@ type Config struct {
 	// comment. It returns nil when the document has no such part. When
 	// OpenComments is nil, comments are left out.
 	OpenComments func() (*CommentsPart, error)
+	// Changes is how tracked changes are read.
+	Changes Mode
+}
+
+// Mode is how tracked changes are read.
+type Mode int
+
+const (
+	// Accept reads the document as it is with every change accepted.
+	Accept Mode = iota
+	// Show reads it with the changes marked on the text: the structure is
+	// that of the accepted document, and deleted text is kept, as deleted.
+	Show
+	// Reject reads it as it was before the changes.
+	Reject
+)
+
+// Gone returns the elements of tracked changes whose content is not part of
+// the text in this mode, for wml.NewCommentRefs.
+func (m Mode) Gone() []string {
+	switch m {
+	case Accept:
+		return []string{"del", "moveFrom"}
+	case Reject:
+		return []string{"ins", "moveTo"}
+	}
+	return nil
+}
+
+// gone reports whether content of a change of this kind is not part of the
+// text in this mode.
+func (m Mode) gone(k model.ChangeKind) bool {
+	return m == Accept && k == model.Deleted || m == Reject && k == model.Inserted
+}
+
+// change is a tracked change around the content being read: w:ins, w:del,
+// w:moveFrom or w:moveTo.
+type change struct {
+	depth int
+	c     model.Change
+	gone  bool
+}
+
+// changeOf returns the change an element records, which is of the given
+// kind.
+func changeOf(el xml.StartElement, kind model.ChangeKind) model.Change {
+	rev := wml.ReadRevision(el)
+	return model.Change{Kind: kind, Author: rev.Author, Date: rev.Date}
 }
 
 // field is a field that has begun and not ended. Between its begin and its
@@ -94,6 +142,12 @@ type field struct {
 	inResult bool
 	hide     bool   // the result is left out
 	link     string // the result links here
+	// gone says that the field's start is not part of the document as it is
+	// read, deleted or inserted: its result goes with it, as in Word. change
+	// is how its start changed, when changes are shown, which its result
+	// shows too.
+	gone   bool
+	change model.Change
 }
 
 type heading struct {
@@ -102,7 +156,10 @@ type heading struct {
 }
 
 type walker struct {
-	x     *xmlstream.Reader
+	x *xmlstream.Reader
+	// moves counts the move ranges open, moveFrom and moveTo: a move outside
+	// one is a deletion or an insertion to Word, not a move.
+	moves [2]int
 	cfg   Config
 	yield func(model.Block) bool
 	// out takes the blocks that are not in a table cell: it hands them to
@@ -296,6 +353,9 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 			if el.Name.Space != wml.NS {
 				continue
 			}
+			if w.moveRange(el) {
+				continue
+			}
 			var t *table // the innermost open table
 			if n := len(*tables); n > 0 {
 				t = (*tables)[n-1]
@@ -322,6 +382,10 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 			case "tr":
 				if t != nil && t.row == nil {
 					t.row = &row{depth: w.x.Depth()}
+					if t.outer != nil {
+						// A table in a cell that is deleted or inserted is too.
+						t.row.change = t.outer.change
+					}
 				}
 			case "trPr":
 				if t == nil || t.row == nil || w.x.Depth() != t.row.depth+1 {
@@ -334,10 +398,15 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 				if err != nil {
 					return err
 				}
+				if w.cfg.Changes == Reject {
+					props = props.Original()
+				}
 				t.row.props = props
-				if props.Deleted {
+				t.row.change = w.rowChange(props.Deleted, props.Inserted, props.Rev, t.row.change)
+				if w.cfg.Changes.gone(model.Deleted) && props.Deleted || w.cfg.Changes.gone(model.Inserted) && props.Inserted {
 					// A row that is a tracked deletion is gone once the
-					// change is accepted.
+					// change is accepted, and one that is an insertion once
+					// it is rejected.
 					depth := t.row.depth
 					t.row = nil
 					if err := w.x.SkipTo(depth); err != nil {
@@ -346,7 +415,7 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 				}
 			case "tc":
 				if t != nil && t.row != nil && t.cell == nil {
-					t.cell = &cell{depth: w.x.Depth()}
+					t.cell = &cell{depth: w.x.Depth(), change: t.row.change}
 					w.cell = t.cell
 				}
 			case "tcPr":
@@ -360,7 +429,11 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 				if err != nil {
 					return err
 				}
+				if w.cfg.Changes == Reject {
+					props = props.Original()
+				}
 				t.cell.props = props
+				t.cell.change = w.rowChange(props.Deleted, props.Inserted, props.Rev, t.cell.change)
 			case "sdt":
 				controls = append(controls, w.x.Depth())
 			case "sdtPr":
@@ -407,9 +480,12 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 					}
 					continue
 				}
-				widths, err := wml.ReadGrid(w.x)
+				widths, old, err := wml.ReadGrid(w.x)
 				if err != nil {
 					return err
+				}
+				if w.cfg.Changes == Reject && old != nil {
+					widths = old
 				}
 				t.widths = widths
 			case "commentRangeStart":
@@ -430,6 +506,9 @@ func (w *walker) readContent(until int, tables *[]*table) error {
 				props, err := wml.ReadTableProps(w.x)
 				if err != nil {
 					return err
+				}
+				if w.cfg.Changes == Reject {
+					props = props.Original()
 				}
 				// The first row looks like a header when the table's style
 				// gives first rows a look of their own and the table has
@@ -487,7 +566,7 @@ func (w *walker) hasChild(name string) (bool, error) {
 // part of a field instruction, and not in a result that is left out.
 func (w *walker) visible() bool {
 	for _, f := range w.fields {
-		if !f.inResult || f.hide {
+		if !f.inResult || f.hide || f.gone {
 			return false
 		}
 	}
@@ -505,8 +584,12 @@ type para struct {
 	links    []frame       // open w:hyperlink elements
 	simple   []int         // depths of the open w:fldSimple elements
 	controls []int         // depths of the open w:sdt elements
-	deleted  []int         // depths of the open w:del and w:moveFrom elements
-	custom   *customMark   // a reference to a note whose mark is being read
+	changes  []change      // the open w:ins, w:del, w:moveFrom and w:moveTo elements
+	// goneN counts the open changes that are gone, and kinds those of each
+	// kind, so that a check costs nothing however deep they nest.
+	goneN  int
+	kinds  [3]int
+	custom *customMark // a reference to a note whose mark is being read
 	// afterMark says that the number of the note this paragraph starts was
 	// read last, and what closes it may follow: the bracket of "(1)", the
 	// slash of "1/".
@@ -557,7 +640,10 @@ func (w *walker) paragraph() error {
 				p.simple = p.simple[:n-1]
 				w.endField()
 			}
-			p.controls, p.deleted = popAbove(p.controls, d), popAbove(p.deleted, d)
+			p.controls = popAbove(p.controls, d)
+			for n := len(p.changes); n > 0 && p.changes[n-1].depth > d; n = len(p.changes) {
+				p.popChange()
+			}
 		case xml.StartElement:
 			if err := w.inline(p, el); err != nil {
 				w.finish(p)
@@ -565,6 +651,24 @@ func (w *walker) paragraph() error {
 			}
 		}
 	}
+}
+
+// moveRange counts the move ranges that start and end, and reports whether
+// el is the start or the end of one.
+func (w *walker) moveRange(el xml.StartElement) bool {
+	switch el.Name.Local {
+	case "moveFromRangeStart":
+		w.moves[0]++
+	case "moveToRangeStart":
+		w.moves[1]++
+	case "moveFromRangeEnd":
+		w.moves[0] = max(w.moves[0]-1, 0)
+	case "moveToRangeEnd":
+		w.moves[1] = max(w.moves[1]-1, 0)
+	default:
+		return false
+	}
+	return true
 }
 
 // inline handles a start tag inside a paragraph.
@@ -586,9 +690,15 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 		// box inside one holds paragraphs, so the search goes on inside.
 		return nil
 	}
+	if w.moveRange(el) {
+		return nil
+	}
 	switch el.Name.Local {
 	case "pPr":
 		props, err := wml.ReadParaProps(x)
+		if w.cfg.Changes == Reject {
+			props = props.Original()
+		}
 		p.props = props
 		return err
 	case "r":
@@ -596,11 +706,18 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 	case "rPr":
 		if p.runDepth != 0 && x.Depth() == p.runDepth+1 {
 			props, err := wml.ReadRunProps(x)
+			if w.cfg.Changes == Reject {
+				props = props.Original()
+			}
 			p.runProps, p.resolved = props, false
 			return err
 		}
 		return x.Skip()
-	case "t":
+	case "t", "delText":
+		if el.Name.Local == "delText" && !p.within(model.Deleted) {
+			// Deleted text is only ever text inside a deletion.
+			return x.Skip()
+		}
 		s, err := w.chars()
 		if p.runDepth != 0 {
 			w.text(p, s, false) // also what was read before an error
@@ -613,7 +730,7 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 		return x.Skip()
 	case "br", "cr":
 		if w.shown(p) {
-			p.inlines = append(p.inlines, model.Inline{Kind: model.Break, Commented: w.commented()})
+			p.inlines = append(p.inlines, model.Inline{Kind: model.Break, Commented: w.commented(), Change: w.change(p)})
 			w.feed(" ")
 		}
 		return x.Skip()
@@ -625,12 +742,15 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 	case "sym":
 		w.symbol(p, wml.Attr(el, "font"), wml.Attr(el, "char"))
 		return x.Skip()
-	case "instrText":
+	case "instrText", "delInstrText":
 		s, err := w.chars()
 		if err != nil {
 			return err
 		}
-		if n := len(w.fields); n > 0 && !w.fields[n-1].inResult && len(p.deleted) == 0 {
+		if el.Name.Local == "delInstrText" && !p.within(model.Deleted) {
+			break
+		}
+		if n := len(w.fields); n > 0 && !w.fields[n-1].inResult && w.instruction(p) {
 			if f := w.fields[n-1]; f.instr.Len() < maxInstr {
 				f.instr.WriteString(s)
 			}
@@ -638,7 +758,9 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 	case "fldChar":
 		switch wml.Attr(el, "fldCharType") {
 		case "begin":
-			w.beginField("")
+			if f := w.beginField(""); f != nil {
+				f.gone, f.change = p.isGone(), w.change(p)
+			}
 		case "separate":
 			if n := len(w.fields); n > 0 && w.overflow == 0 {
 				w.separate(w.fields[n-1])
@@ -666,11 +788,17 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 			}
 		}
 		p.links = append(p.links, frame{x.Depth(), w.safeLink(link)})
-	case "del", "moveFrom":
-		// Deleted and moved-away text is read past, not skipped: a field
-		// may begin or end inside it, and the count of open fields has
-		// to stay right.
-		p.deleted = append(p.deleted, x.Depth())
+	case "del", "moveFrom", "ins", "moveTo":
+		// Text that is not part of the document as it is read is read
+		// past, not skipped: a field may begin or end inside it, and the
+		// count of open fields has to stay right.
+		kind := model.Inserted
+		if el.Name.Local == "del" || el.Name.Local == "moveFrom" {
+			kind = model.Deleted
+		}
+		c := changeOf(el, kind)
+		c.Moved = el.Name.Local == "moveFrom" && w.moves[0] > 0 || el.Name.Local == "moveTo" && w.moves[1] > 0
+		p.pushChange(change{x.Depth(), c, w.cfg.Changes.gone(kind)})
 	case "sdt":
 		p.controls = append(p.controls, x.Depth())
 	case "sdtPr":
@@ -685,6 +813,10 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 			return x.SkipTo(depth)
 		}
 	case "txbxContent":
+		if p.isGone() {
+			// A text box in deleted or moved-away text goes with it.
+			return x.Skip()
+		}
 		return w.textBox(p)
 	case "footnoteReference":
 		if err := w.reference(p, el, footnote); err != nil {
@@ -712,10 +844,10 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 			return err
 		}
 		return x.Skip()
-	case "delText", "delInstrText", "rt", "annotationRef", "separator", "continuationSeparator":
+	case "rt", "annotationRef", "separator", "continuationSeparator":
 		return x.Skip()
 	}
-	// Everything else is passed through: w:ins, w:moveTo, w:smartTag,
+	// Everything else is passed through: w:smartTag,
 	// w:customXml, w:dir, w:bdo, w:sdtContent, w:ruby and whatever a later
 	// version of Word adds. Text is only ever taken from w:t in a run, so
 	// passing through a wrapper cannot add anything that is not text.
@@ -828,9 +960,84 @@ func (w *walker) shown(p *para) bool {
 }
 
 // present reports whether content of the current run is part of the
-// document as it reads with all changes accepted, hidden or not.
+// document as it is read, hidden or not.
 func (w *walker) present(p *para) bool {
-	return len(p.deleted) == 0 && w.visible()
+	return !p.isGone() && w.visible()
+}
+
+// isGone reports whether content here is in a tracked change that is not
+// part of the document as it is read: deleted text when changes are
+// accepted, inserted text when they are rejected.
+func (p *para) isGone() bool { return p.goneN > 0 }
+
+// within reports whether content here is inside a tracked change of the
+// given kind.
+func (p *para) within(k model.ChangeKind) bool { return p.kinds[k] > 0 }
+
+func (p *para) pushChange(c change) {
+	p.changes = append(p.changes, c)
+	p.kinds[c.c.Kind]++
+	if c.gone {
+		p.goneN++
+	}
+}
+
+func (p *para) popChange() {
+	c := p.changes[len(p.changes)-1]
+	p.changes = p.changes[:len(p.changes)-1]
+	p.kinds[c.c.Kind]--
+	if c.gone {
+		p.goneN--
+	}
+}
+
+// instruction reports whether the instruction of a field read here is part
+// of the instruction as it is read. When changes are shown, that is the
+// instruction with them accepted, which is the one whose result the file
+// holds.
+func (w *walker) instruction(p *para) bool {
+	if w.cfg.Changes == Show {
+		return !p.within(model.Deleted)
+	}
+	return !p.isGone()
+}
+
+// change returns the tracked change that content here belongs to, when
+// changes are shown: the innermost deletion, since inserted text that was
+// deleted again is gone once accepted; or the innermost insertion; or else
+// the change that the row or cell around it is.
+func (w *walker) change(p *para) model.Change {
+	if w.cfg.Changes != Show {
+		return model.Change{}
+	}
+	// The change of the field this is the result of, if any.
+	var field model.Change
+	for i := len(w.fields) - 1; i >= 0 && field.Kind == model.Unchanged; i-- {
+		field = w.fields[i].change
+	}
+	if field.Kind == model.Deleted {
+		return field
+	}
+	var ins *model.Change
+	for i := len(p.changes) - 1; i >= 0; i-- {
+		c := &p.changes[i].c
+		if c.Kind == model.Deleted {
+			return *c
+		}
+		if ins == nil {
+			ins = c
+		}
+	}
+	if ins != nil {
+		return *ins
+	}
+	if field.Kind != model.Unchanged {
+		return field
+	}
+	if w.cell != nil {
+		return w.cell.change
+	}
+	return model.Change{}
 }
 
 func (w *walker) runFormat(p *para) wml.Format {
@@ -888,6 +1095,7 @@ func (w *walker) text(p *para, s string, literal bool) {
 		Subscript:   f.Vert == wml.VertSubscript,
 		Link:        w.link(p),
 		Commented:   w.commented(),
+		Change:      w.change(p),
 	}
 	p.inlines = model.Append(p.inlines, in)
 }
@@ -989,14 +1197,15 @@ func (w *walker) safeLink(link string) string {
 	return ""
 }
 
-func (w *walker) beginField(instr string) {
+func (w *walker) beginField(instr string) *field {
 	if len(w.fields) >= maxFields {
 		w.overflow++
-		return
+		return nil
 	}
 	f := &field{}
 	f.instr.WriteString(instr)
 	w.fields = append(w.fields, f)
+	return f
 }
 
 func (w *walker) endField() {
@@ -1094,8 +1303,15 @@ func (w *walker) finish(p *para) {
 	// The text a comment is about may go on in the next paragraph.
 	w.feed(" ")
 	switch {
-	case p.props.DeletedMark || p.props.DropCap:
-		// The paragraph runs on into the next one.
+	case p.props.DropCap, p.props.MarkDeleted && w.cfg.Changes != Reject, p.props.MarkInserted && w.cfg.Changes == Reject:
+		// The paragraph runs on into the next one. When changes are shown,
+		// the paragraphs are those of the document with them accepted, and
+		// the deleted mark is a deleted line break: words on either side of
+		// it stay apart, and deleted text runs on into the next paragraph's.
+		if w.cfg.Changes == Show && !p.props.DropCap {
+			p.inlines = append(p.inlines, model.Inline{Kind: model.Break, Commented: w.commented(),
+				Change: model.Change{Kind: model.Deleted, Author: p.props.Mark.Author, Date: p.props.Mark.Date}})
+		}
 		w.carry = p.inlines
 	default:
 		w.block(p.props, p.inlines)

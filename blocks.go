@@ -53,6 +53,13 @@ type InlineKind = model.InlineKind
 // LabelKind says how Markdown writes the label of a list item.
 type LabelKind = model.LabelKind
 
+// Change is a tracked change that a piece of content belongs to, when
+// changes are shown as marks (ReadOptions.TrackedChanges is ShowMarkup).
+type Change = model.Change
+
+// ChangeKind says what a tracked change did to a piece of content.
+type ChangeKind = model.ChangeKind
+
 const (
 	// Paragraph is body text, and anything not recognised as something
 	// else.
@@ -91,6 +98,13 @@ const (
 	// Comment is a comment on the text, with the replies to it, at the end
 	// of the text it is about. Inline.Comment holds it.
 	Comment = model.Comment
+
+	// Unchanged is content no tracked change touched.
+	Unchanged = model.Unchanged
+	// Inserted is content added with changes being tracked.
+	Inserted = model.Inserted
+	// Deleted is content removed with changes being tracked.
+	Deleted = model.Deleted
 )
 
 // More warning codes, for problems met while reading the text.
@@ -154,6 +168,10 @@ const (
 // text is kept, deleted text is gone, moved text appears once in its new
 // place, and hidden text is left out.
 type ReadOptions struct {
+	// TrackedChanges says how changes that reviewers made with change
+	// tracking on are read: accepted, which is the default, shown as marks,
+	// or rejected.
+	TrackedChanges ChangeMode
 	// TOC keeps a generated table of contents. It is left out by default,
 	// because it repeats the headings.
 	TOC bool
@@ -168,6 +186,42 @@ type ReadOptions struct {
 	// text. They are kept by default, each where Word anchors it, because a
 	// draft is often passed on for the sake of its comments.
 	OmitComments bool
+}
+
+// ChangeMode says how a document's tracked changes are read.
+type ChangeMode int
+
+const (
+	// AcceptAll reads the document as it is with every change accepted:
+	// inserted text is kept, deleted text is gone, moved text appears once,
+	// where it went, and formatting is the new formatting.
+	AcceptAll ChangeMode = iota
+	// ShowMarkup reads it with the changes marked on the text. The blocks,
+	// their kinds and their labels are those of the document with every
+	// change accepted; deleted text is kept in its place, and each piece of
+	// content that a change touched says so in Inline.Change. Markdown and
+	// Text write the changes in CriticMarkup: "{++added++}", "{--removed--}",
+	// and "{~~old~>new~~}" for a deletion followed straight by an insertion
+	// by the same person on the same day, each followed by who made it and
+	// when: "{>>Ann Lee, 2026-01-05<<}". Comments on deleted text are kept.
+	// Changes of formatting are not marked.
+	ShowMarkup
+	// RejectAll reads it as it was before the changes: inserted text is
+	// gone, deleted text is kept, moved text appears where it was, and the
+	// formatting and the properties of paragraphs and tables are the old
+	// ones.
+	RejectAll
+)
+
+// mode is the reader's form of the mode.
+func (m ChangeMode) mode() body.Mode {
+	switch m {
+	case ShowMarkup:
+		return body.Show
+	case RejectAll:
+		return body.Reject
+	}
+	return body.Accept
 }
 
 // MarkdownOptions configures Markdown and WriteMarkdown.
@@ -329,7 +383,7 @@ func (d *Document) openNotes(ctx context.Context, endnotes bool) (*body.NotesPar
 // targets of its links and with what the extended comments part says about
 // replies. It returns nil when the document has no comments part, or when
 // the part cannot be opened, which is a warning.
-func (d *Document) openComments(ctx context.Context) (*body.CommentsPart, error) {
+func (d *Document) openComments(ctx context.Context, mode body.Mode) (*body.CommentsPart, error) {
 	if d.comments == "" {
 		return nil, nil
 	}
@@ -360,7 +414,7 @@ func (d *Document) openComments(ctx context.Context) (*body.CommentsPart, error)
 			d.log.Add(WarnComments, "which comments are replies, and which are resolved, could not be read in full: %v", err)
 		}
 	}
-	refs, err := d.commentRefs(ctx)
+	refs, err := d.commentRefs(ctx, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -377,10 +431,11 @@ func (d *Document) openComments(ctx context.Context) (*body.CommentsPart, error)
 
 // commentRefs reads where the text refers to each comment: the main part,
 // then the footnotes and the endnotes, which may have comments of their own.
+// A reference is live outside the changes that are gone in the mode.
 // Damage is not reported here: reading the text meets the same damage and
 // reports it, and the references before it are still used.
-func (d *Document) commentRefs(ctx context.Context) (*wml.CommentRefs, error) {
-	refs := wml.NewCommentRefs()
+func (d *Document) commentRefs(ctx context.Context, mode body.Mode) (*wml.CommentRefs, error) {
+	refs := wml.NewCommentRefs(mode.Gone()...)
 	for _, part := range []string{d.main, d.footnotes, d.endnotes} {
 		if part == "" {
 			continue
@@ -436,11 +491,12 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 		cfg := body.Config{
 			Styles: d.styles, Numbering: d.lists, Links: d.links, Log: d.log,
 			TOC: opts.TOC, Placeholders: opts.Placeholders,
+			Changes:   opts.TrackedChanges.mode(),
 			Sections:  func() (wml.Sections, error) { return d.sections(ctx) },
 			OpenNotes: func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) },
 		}
 		if !opts.OmitComments {
-			cfg.OpenComments = func() (*body.CommentsPart, error) { return d.openComments(ctx) }
+			cfg.OpenComments = func() (*body.CommentsPart, error) { return d.openComments(ctx, cfg.Changes) }
 		}
 		n, err := body.Read(x, cfg, func(b model.Block) bool {
 			if !yield(b, nil) {

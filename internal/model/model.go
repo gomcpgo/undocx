@@ -262,6 +262,58 @@ type Inline struct {
 	// Comment is the comment of a Comment inline, and nil for any other
 	// kind.
 	Comment *CommentData
+
+	// Change is the tracked change the text, line break or note reference
+	// belongs to, when changes are shown as marks. It is the zero Change in
+	// the other ways of reading, and for content no change touched.
+	Change Change
+}
+
+// ChangeKind says what a tracked change did to a piece of the text.
+type ChangeKind int8
+
+const (
+	// Unchanged is content no tracked change touched.
+	Unchanged ChangeKind = iota
+	// Inserted is content added with changes being tracked.
+	Inserted
+	// Deleted is content removed with changes being tracked. It is gone
+	// once the change is accepted.
+	Deleted
+)
+
+func (k ChangeKind) String() string {
+	switch k {
+	case Inserted:
+		return "inserted"
+	case Deleted:
+		return "deleted"
+	}
+	return "unchanged"
+}
+
+// Change is a tracked change: what it did, and who made it when.
+type Change struct {
+	Kind ChangeKind
+	// Moved reports that the change moved the content: it is Deleted where
+	// the content was, and Inserted where it went.
+	Moved bool
+	// Author is the name of the person who made the change, as the file
+	// states it, and Date when, in UTC and zero when the file does not say.
+	// Word writes the time on the author's machine and marks it as UTC, so
+	// only the day can be relied on.
+	Author string
+	Date   time.Time
+}
+
+// who returns the name of the author on one line and of bounded length.
+func (c Change) who() string {
+	return (&CommentData{Author: c.Author}).who()
+}
+
+// day returns the day of the change, or "".
+func (c Change) day() string {
+	return (&CommentData{Date: c.Date}).day()
 }
 
 // sameFormat reports whether two inlines can be joined into one.
@@ -287,10 +339,14 @@ func Append(list []Inline, in Inline) []Inline {
 
 // PlainText returns the text of the inlines without formatting, with a
 // newline for each line break. The mark of a note is not part of it, and
-// neither is a comment.
+// neither is a comment. Neither is text shown as deleted: this is the text
+// as it reads with the changes accepted.
 func PlainText(inlines []Inline) string {
 	var sb strings.Builder
 	for _, in := range inlines {
+		if in.Change.Kind == Deleted {
+			continue
+		}
 		switch in.Kind {
 		case Text:
 			sb.WriteString(in.Text)
@@ -302,7 +358,8 @@ func PlainText(inlines []Inline) string {
 }
 
 // Empty reports whether the inlines hold nothing but white space. A
-// reference to a note is something, and so is a comment.
+// reference to a note is something, and so is a comment, and so is text shown
+// as deleted.
 func Empty(inlines []Inline) bool {
 	for _, in := range inlines {
 		if in.Kind == NoteRef || in.Kind == Comment || in.Kind == Text && strings.TrimSpace(in.Text) != "" {

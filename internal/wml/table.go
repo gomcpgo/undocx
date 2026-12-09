@@ -18,8 +18,11 @@ const MaxSpan = 63
 // uses.
 type RowProps struct {
 	// Deleted reports that the row is a tracked deletion: with the change
-	// accepted, it is gone.
-	Deleted bool
+	// accepted, it is gone. Inserted reports that it is a tracked
+	// insertion: with the change rejected, it is gone. Rev says who made
+	// the change.
+	Deleted, Inserted bool
+	Rev               Revision
 	// Header reports that the row is repeated at the top of each page
 	// (w:tblHeader), which is how an author marks a header row in Word.
 	Header bool
@@ -29,6 +32,20 @@ type RowProps struct {
 	// Before and After are the grid columns the row leaves empty before
 	// its first cell and after its last (w:gridBefore, w:gridAfter).
 	Before, After int
+	// Old is the properties the row had before a tracked change of them
+	// (w:trPrChange), or nil.
+	Old *RowProps
+}
+
+// Original returns the properties as they were before any tracked change of
+// them. Whether the row itself was inserted or deleted stays.
+func (p RowProps) Original() RowProps {
+	if p.Old == nil {
+		return p
+	}
+	o := *p.Old
+	o.Deleted, o.Inserted, o.Rev, o.Old = p.Deleted, p.Inserted, p.Rev, nil
+	return o
 }
 
 // Merge says what part a cell plays in a merged group.
@@ -54,8 +71,25 @@ type CellProps struct {
 	// HMerge is its part in a group merged across columns the older way
 	// (w:hMerge), which Word still reads.
 	HMerge Merge
-	// Deleted reports that the cell is a tracked deletion (w:cellDel).
-	Deleted bool
+	// Deleted reports that the cell is a tracked deletion (w:cellDel), and
+	// Inserted that it is a tracked insertion (w:cellIns). Rev says who
+	// made the change.
+	Deleted, Inserted bool
+	Rev               Revision
+	// Old is the properties the cell had before a tracked change of them
+	// (w:tcPrChange, and the merge w:cellMerge records), or nil.
+	Old *CellProps
+}
+
+// Original returns the properties as they were before any tracked change of
+// them. Whether the cell itself was inserted or deleted stays.
+func (p CellProps) Original() CellProps {
+	if p.Old == nil {
+		return p
+	}
+	o := *p.Old
+	o.Deleted, o.Inserted, o.Rev, o.Old = p.Deleted, p.Inserted, p.Rev, nil
+	return o
 }
 
 // TableProps is what a w:tblPr element states, of the properties the reader
@@ -66,6 +100,18 @@ type TableProps struct {
 	// FirstRow reports that the table shows what its style does to the
 	// first row (w:tblLook): Word's "header row" option.
 	FirstRow bool
+	// Old is the properties the table had before a tracked change of them
+	// (w:tblPrChange), or nil.
+	Old *TableProps
+}
+
+// Original returns the properties as they were before any tracked change of
+// them.
+func (p TableProps) Original() TableProps {
+	if p.Old == nil {
+		return p
+	}
+	return *p.Old
 }
 
 // lookFirstRow is the bit that stands for the first row in the older form
@@ -76,9 +122,19 @@ const lookFirstRow = 0x0020
 func ReadTableProps(x *xmlstream.Reader) (TableProps, error) {
 	var p TableProps
 	// Only the children: the earlier properties that a tracked change keeps
-	// (w:tblPrChange) are not the properties.
+	// (w:tblPrChange) are not the properties, and are kept apart.
 	err := children(x, func(el xml.StartElement) error {
 		switch el.Name.Local {
+		case "tblPrChange":
+			return children(x, func(el xml.StartElement) error {
+				if el.Name.Local != "tblPr" || p.Old != nil {
+					return x.Skip()
+				}
+				old, err := ReadTableProps(x)
+				old.Old = nil
+				p.Old = &old
+				return err
+			})
 		case "tblStyle":
 			p.Style = Val(el)
 		case "tblLook":
@@ -103,7 +159,19 @@ func ReadRowProps(x *xmlstream.Reader) (RowProps, error) {
 	err := children(x, func(el xml.StartElement) error {
 		switch el.Name.Local {
 		case "del":
-			p.Deleted = true
+			p.Deleted, p.Rev = true, ReadRevision(el)
+		case "ins":
+			p.Inserted, p.Rev = true, ReadRevision(el)
+		case "trPrChange":
+			return children(x, func(el xml.StartElement) error {
+				if el.Name.Local != "trPr" || p.Old != nil {
+					return x.Skip()
+				}
+				old, err := ReadRowProps(x)
+				old.Old = nil
+				p.Old = &old
+				return err
+			})
 		case "tblHeader":
 			p.Header = Bool(el) == On
 		case "hidden":
@@ -121,6 +189,20 @@ func ReadRowProps(x *xmlstream.Reader) (RowProps, error) {
 // ReadCellProps reads a w:tcPr element whose start tag has just been read.
 func ReadCellProps(x *xmlstream.Reader) (CellProps, error) {
 	p := CellProps{Span: 1}
+	// A merge that is a tracked change (w:cellMerge) says what the cell is
+	// once the change is accepted, and may say what it was before.
+	var merged, wasMerged *Merge
+	cellMerge := func(s string) *Merge {
+		switch s {
+		case "rest":
+			m := MergeRestart
+			return &m
+		case "cont":
+			m := MergeContinue
+			return &m
+		}
+		return nil
+	}
 	err := children(x, func(el xml.StartElement) error {
 		switch el.Name.Local {
 		case "gridSpan":
@@ -130,19 +212,38 @@ func ReadCellProps(x *xmlstream.Reader) (CellProps, error) {
 		case "hMerge":
 			p.HMerge = merge(Val(el))
 		case "cellDel":
-			p.Deleted = true
+			p.Deleted, p.Rev = true, ReadRevision(el)
+		case "cellIns":
+			p.Inserted, p.Rev = true, ReadRevision(el)
 		case "cellMerge":
-			// A merge that is a tracked change: w:vMerge says what the cell
-			// is once the change is accepted.
-			switch Attr(el, "vMerge") {
-			case "rest":
-				p.VMerge = MergeRestart
-			case "cont":
-				p.VMerge = MergeContinue
+			merged, wasMerged = cellMerge(Attr(el, "vMerge")), cellMerge(Attr(el, "vMergeOrig"))
+			if wasMerged == nil {
+				none := MergeNone
+				wasMerged = &none
 			}
+		case "tcPrChange":
+			return children(x, func(el xml.StartElement) error {
+				if el.Name.Local != "tcPr" || p.Old != nil {
+					return x.Skip()
+				}
+				old, err := ReadCellProps(x)
+				old.Old = nil
+				p.Old = &old
+				return err
+			})
 		}
 		return x.Skip()
 	})
+	if wasMerged != nil {
+		if p.Old == nil {
+			old := p
+			p.Old = &old
+		}
+		p.Old.VMerge = *wasMerged
+	}
+	if merged != nil {
+		p.VMerge = *merged
+	}
 	return p, err
 }
 
@@ -169,18 +270,33 @@ const MaxGridColumns = 1024
 
 // ReadGrid reads a w:tblGrid element whose start tag has just been read,
 // and returns the widths of the grid columns in twentieths of a point. A
-// width that is missing or not understood is -1.
-func ReadGrid(x *xmlstream.Reader) ([]int, error) {
-	var widths []int
-	// Only the children: the earlier grid that a tracked change keeps
-	// (w:tblGridChange) is not the grid.
-	err := children(x, func(el xml.StartElement) error {
-		if el.Name.Local == "gridCol" && len(widths) < MaxGridColumns {
-			widths = append(widths, twips(Attr(el, "w")))
+// width that is missing or not understood is -1. old is the widths before a
+// tracked change of the grid (w:tblGridChange), or nil when there is none.
+func ReadGrid(x *xmlstream.Reader) (widths, old []int, err error) {
+	// Only the children: the earlier grid that a tracked change keeps is
+	// not the grid.
+	err = children(x, func(el xml.StartElement) error {
+		switch el.Name.Local {
+		case "gridCol":
+			if len(widths) < MaxGridColumns {
+				widths = append(widths, twips(Attr(el, "w")))
+			}
+		case "tblGridChange":
+			return children(x, func(el xml.StartElement) error {
+				if el.Name.Local != "tblGrid" || old != nil {
+					return x.Skip()
+				}
+				var err error
+				old, _, err = ReadGrid(x)
+				if old == nil {
+					old = []int{}
+				}
+				return err
+			})
 		}
 		return x.Skip()
 	})
-	return widths, err
+	return widths, old, err
 }
 
 // twips reads a measure in twentieths of a point: a whole number, or a

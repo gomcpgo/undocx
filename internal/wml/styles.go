@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gomcpgo/undocx/internal/xmlstream"
 )
@@ -77,6 +78,18 @@ type RunProps struct {
 	Complex Tri // w:cs or w:rtl: the run is complex-script text
 	Vert    int
 	Font    string // the font for Latin text
+	// Old is the properties the run had before a tracked change of its
+	// formatting (w:rPrChange), or nil when there is none.
+	Old *RunProps
+}
+
+// Original returns the properties as they were before any tracked change of
+// them.
+func (p RunProps) Original() RunProps {
+	if p.Old == nil {
+		return p
+	}
+	return *p.Old
 }
 
 // ParaProps is what a w:pPr element states, of the properties the reader
@@ -84,9 +97,13 @@ type RunProps struct {
 type ParaProps struct {
 	Style   string // w:pStyle: the ID of a paragraph style
 	Outline int    // w:outlineLvl plus one: 1 to 9 for a heading level, 10 for body text, 0 when unset
-	// DeletedMark reports that the paragraph mark is a tracked deletion:
-	// with the change accepted, this paragraph runs on into the next.
-	DeletedMark bool
+	// MarkDeleted reports that the paragraph mark is a tracked deletion or
+	// was moved away: with the change accepted, this paragraph runs on into
+	// the next. MarkInserted reports that it is a tracked insertion or was
+	// moved here: with the change rejected, the same.
+	MarkDeleted, MarkInserted bool
+	// Mark says who deleted or inserted the paragraph mark, and when.
+	Mark Revision
 	// DropCap reports that the paragraph is a drop cap, which belongs to
 	// the start of the next paragraph.
 	DropCap bool
@@ -95,6 +112,39 @@ type ParaProps struct {
 	// SectionEnd reports that a section of the document ends with this
 	// paragraph (a w:sectPr in its properties).
 	SectionEnd bool
+	// Old is the properties the paragraph had before a tracked change of
+	// them (w:pPrChange), or nil when there is none. The marks and the end
+	// of a section are not part of it.
+	Old *ParaProps
+}
+
+// Original returns the properties as they were before any tracked change of
+// them. The paragraph mark and the end of a section are not properties that
+// such a change records, and stay.
+func (p ParaProps) Original() ParaProps {
+	if p.Old == nil {
+		return p
+	}
+	o := *p.Old
+	o.MarkDeleted, o.MarkInserted, o.Mark, o.SectionEnd, o.Old = p.MarkDeleted, p.MarkInserted, p.Mark, p.SectionEnd, nil
+	return o
+}
+
+// Revision is who made a tracked change, and when, as the file states it.
+type Revision struct {
+	Author string
+	// Date is in UTC, and zero when the file does not state it.
+	Date time.Time
+}
+
+// ReadRevision reads the attributes of an element that records a tracked
+// change.
+func ReadRevision(el xml.StartElement) Revision {
+	r := Revision{Author: Attr(el, "author")}
+	if t := ParseTime(Attr(el, "date")); !t.IsZero() {
+		r.Date = t.UTC()
+	}
+	return r
 }
 
 // NumPr is what a w:numPr element states. A paragraph or style that leaves
@@ -166,6 +216,21 @@ func ReadRunProps(x *xmlstream.Reader) (RunProps, error) {
 						break
 					}
 				}
+			case "rPrChange":
+				// The properties before the change, in a w:rPr of their own.
+				err := children(x, func(el xml.StartElement) error {
+					if el.Name.Local != "rPr" || p.Old != nil {
+						return x.Skip()
+					}
+					old, err := ReadRunProps(x)
+					old.Old = nil
+					p.Old = &old
+					return err
+				})
+				if err != nil {
+					return p, err
+				}
+				continue
 			}
 			if err := x.Skip(); err != nil {
 				return p, err
@@ -215,11 +280,36 @@ func ReadParaProps(x *xmlstream.Reader) (ParaProps, error) {
 					p.SectionEnd = true
 				case "rPr", "numPr":
 					continue // look inside for a deleted mark, or the numbering
+				case "pPrChange":
+					// The properties before the change, in a w:pPr of their
+					// own.
+					err := children(x, func(el xml.StartElement) error {
+						if el.Name.Local != "pPr" || p.Old != nil {
+							return x.Skip()
+						}
+						old, err := ReadParaProps(x)
+						old.Old = nil
+						p.Old = &old
+						return err
+					})
+					if err != nil {
+						return p, err
+					}
+					continue
 				}
 			} else if x.Depth() == depth+2 {
 				switch el.Name.Local {
-				case "del":
-					p.DeletedMark = p.DeletedMark || parent == "rPr"
+				case "del", "moveFrom":
+					if parent == "rPr" {
+						p.MarkDeleted, p.Mark = true, ReadRevision(el)
+					}
+				case "ins", "moveTo":
+					if parent == "rPr" {
+						p.MarkInserted = true
+						if !p.MarkDeleted {
+							p.Mark = ReadRevision(el)
+						}
+					}
 				case "numId":
 					if n, ok := number(Val(el)); ok && parent == "numPr" {
 						p.Num.ID, p.Num.HasID = n, true

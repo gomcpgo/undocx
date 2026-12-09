@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -473,6 +474,23 @@ func TestReview(t *testing.T) {
 		id := d.Header(inner)
 		return d.Body(p("Text.")).SectPr(`<w:sectPr><w:headerReference w:type="default" r:id="` + id + `"/></w:sectPr>`)
 	}
+	// one is a review with one change of a kind, by A.
+	one := func(kind string) undocx.Review {
+		r := undocx.Review{TrackedChanges: true, Changes: 1, Authors: []undocx.ChangeAuthor{{Name: "A", Changes: 1}}}
+		switch kind {
+		case "ins":
+			r.Insertions = 1
+		case "del":
+			r.Deletions = 1
+		case "move":
+			r.Moves = 1
+		case "format":
+			r.Formatting = 1
+		}
+		return r
+	}
+	withComments := one("del")
+	withComments.Comments = 3
 	cases := []struct {
 		name string
 		doc  *docxtest.Doc
@@ -480,22 +498,23 @@ func TestReview(t *testing.T) {
 	}{
 		{"nothing", docxtest.New().Body(p("Text.")), undocx.Review{}},
 		{"comments are counted with their replies, and with those on deleted text; one the text does not refer to is not", docxtest.New().Comments(cm(1, "One.") + cm(2, "Two.") + cm(3, "Nowhere.") + cm(4, "Range only.") + cm(5, "Deleted.")).CommentsExtended(ex(2, 1, false)).
-			Body(para(on(1, "a"), on(2, "b"), from(4), r("c"), `<w:commentRangeEnd w:id="4"/>`, `<w:del`+rev+`>`+cmRef(5)+`</w:del>`)), undocx.Review{Comments: 3, TrackedChanges: true}},
-		{"inserted text", docxtest.New().Body(para(r("A "), `<w:ins`+rev+`>`+r("new")+`</w:ins>`)), undocx.Review{TrackedChanges: true}},
-		{"deleted text", docxtest.New().Body(para(r("A "), `<w:del`+rev+`><w:r><w:delText>old</w:delText></w:r></w:del>`)), undocx.Review{TrackedChanges: true}},
-		{"moved text", docxtest.New().Body(para(`<w:moveTo` + rev + `>` + r("here") + `</w:moveTo>`)), undocx.Review{TrackedChanges: true}},
-		{"a deleted paragraph mark", docxtest.New().Body(para(`<w:pPr><w:rPr><w:del`+rev+`/></w:rPr></w:pPr>`, r("A")), p("b")), undocx.Review{TrackedChanges: true}},
-		{"changed formatting", docxtest.New().Body(para(`<w:r><w:rPr><w:b/><w:rPrChange` + rev + `><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>`)), undocx.Review{TrackedChanges: true}},
-		{"a deleted table row", docxtest.New().Body(tbl(1, trPr(`<w:del`+rev+`/>`, tc("a")), tr(tc("b"))), p("")), undocx.Review{TrackedChanges: true}},
-		{"a change in a footnote", docxtest.New().Footnotes(fnOf(1, para(`<w:ins`+rev+`>`+r("new")+`</w:ins>`))).Body(para(r("A"), fnRef(1))), undocx.Review{TrackedChanges: true}},
-		{"a change in a header", hdr(para(`<w:ins` + rev + `>` + r("new") + `</w:ins>`)), undocx.Review{TrackedChanges: true}},
+			Body(para(on(1, "a"), on(2, "b"), from(4), r("c"), `<w:commentRangeEnd w:id="4"/>`, `<w:del`+rev+`>`+cmRef(5)+`</w:del>`)), withComments},
+		{"inserted text", docxtest.New().Body(para(r("A "), `<w:ins`+rev+`>`+r("new")+`</w:ins>`)), one("ins")},
+		{"deleted text", docxtest.New().Body(para(r("A "), `<w:del`+rev+`><w:r><w:delText>old</w:delText></w:r></w:del>`)), one("del")},
+		{"moved text", docxtest.New().Body(para(`<w:moveToRangeStart w:id="8" w:name="m"/><w:moveTo` + rev + `>` + r("here") + `</w:moveTo><w:moveToRangeEnd w:id="8"/>`)), one("move")},
+		{"moved text with no move range: an insertion", docxtest.New().Body(para(`<w:moveTo` + rev + `>` + r("here") + `</w:moveTo>`)), one("ins")},
+		{"a deleted paragraph mark", docxtest.New().Body(para(`<w:pPr><w:rPr><w:del`+rev+`/></w:rPr></w:pPr>`, r("A")), p("b")), one("del")},
+		{"changed formatting", docxtest.New().Body(para(`<w:r><w:rPr><w:b/><w:rPrChange` + rev + `><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>`)), one("format")},
+		{"a deleted table row", docxtest.New().Body(tbl(1, trPr(`<w:del`+rev+`/>`, tc("a")), tr(tc("b"))), p("")), one("del")},
+		{"a change in a footnote", docxtest.New().Footnotes(fnOf(1, para(`<w:ins`+rev+`>`+r("new")+`</w:ins>`))).Body(para(r("A"), fnRef(1))), one("ins")},
+		{"a change in a header", hdr(para(`<w:ins` + rev + `>` + r("new") + `</w:ins>`)), one("ins")},
 		{"a header without one", hdr(p("Plain.")), undocx.Review{}},
 		{"the name of an element in another namespace says nothing", docxtest.New().Body(para(`<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:ins/><m:r><m:t>x</m:t></m:r></m:oMath>`)), undocx.Review{}},
 	}
 	for _, c := range cases {
 		doc := mustOpen(t, c.doc.Bytes())
 		got, err := doc.Review(ctx)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 		if w := doc.Warnings(); len(w) > 0 {
@@ -506,14 +525,14 @@ func TestReview(t *testing.T) {
 		if _, err := doc.Markdown(ctx, undocx.MarkdownOptions{}); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
-		if again, err := doc.Review(ctx); err != nil || again != got {
+		if again, err := doc.Review(ctx); err != nil || !reflect.DeepEqual(again, got) {
 			t.Errorf("%s: asked again: %+v, %v", c.name, again, err)
 		}
 	}
 
 	// A part that is cut short is searched as far as it goes, with a warning.
 	doc := mustOpen(t, cutPart(t, docxtest.New().Comments(cm(1, "One.")+cm(2, "Two.")).Body(para(on(1, "a"), on(2, "b"))), "word/comments.xml", "Two"))
-	if got, err := doc.Review(ctx); err != nil || got != (undocx.Review{Comments: 2}) || codes(doc) != undocx.WarnReview {
+	if got, err := doc.Review(ctx); err != nil || !reflect.DeepEqual(got, undocx.Review{Comments: 2}) || codes(doc) != undocx.WarnReview {
 		t.Errorf("%+v, %v, warnings %q", got, err, codes(doc))
 	}
 	// A limit is an error, and so is giving up.
@@ -704,6 +723,11 @@ func FuzzComments(f *testing.F) {
 			t.Fatalf("%d comments, and Markdown\n%s", len(seen), md)
 		}
 		doc.Text(ctx, undocx.ReadOptions{Placeholders: true})
+		// Comments on deleted and on inserted text are kept or left out by
+		// the mode.
+		for _, mode := range []undocx.ChangeMode{undocx.ShowMarkup, undocx.RejectAll} {
+			doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{TrackedChanges: mode}})
+		}
 		doc.Review(ctx)
 	})
 }

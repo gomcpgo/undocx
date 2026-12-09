@@ -231,7 +231,7 @@ func (w *walker) commentRef(p *para, el xml.StartElement) error {
 	}
 	id := strings.TrimSpace(wml.Attr(el, "id"))
 	w.rangeEnd(id)
-	if len(p.deleted) > 0 || !w.visible() {
+	if p.isGone() || !w.visible() {
 		// Deleted with the text it was about, or in a part that is left
 		// out. Word removes such a comment when the deletion is accepted.
 		// Whether the run of the reference is hidden text says nothing:

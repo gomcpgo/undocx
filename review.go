@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/gomcpgo/undocx/internal/body"
 	"github.com/gomcpgo/undocx/internal/wml"
 )
 
@@ -20,19 +21,45 @@ type Review struct {
 	// TrackedChanges reports that the document has changes that nobody has
 	// accepted or rejected yet: text inserted, deleted or moved, or
 	// formatting changed, in the body, the footnotes and endnotes, the
-	// headers or the footers. Markdown, Text and Blocks show such a
-	// document as it reads with every change accepted.
+	// headers or the footers. Markdown, Text and Blocks read such a document
+	// with every change accepted, unless ReadOptions.TrackedChanges says
+	// otherwise.
 	TrackedChanges bool
+	// Changes is the number of tracked changes, counted as Word counts them
+	// in its list of changes. Word takes changes that follow each other, of
+	// one kind and by one person, as one change: a sentence typed in several
+	// goes is one insertion, and so are two new paragraphs in a row. A table
+	// row inserted or deleted is one change with its text. Cells inserted,
+	// deleted or merged, and changes to the properties of a section, are
+	// each one change, and so are all the changes to the properties of one
+	// table, its rows and its cells.
+	Changes int
+	// Insertions, Deletions, Moves and Formatting count the changes by kind:
+	// text, paragraphs, table rows and cells inserted or deleted; text
+	// moved, counted where it was and where it went, as Word counts a move;
+	// and formatting and properties of text, paragraphs, tables and sections
+	// changed. They add up to Changes.
+	Insertions, Deletions, Moves, Formatting int
+	// Authors is who made the changes, in the order their first change
+	// comes in the document, with how many each made. A change the file
+	// names no author for has the name "".
+	Authors []ChangeAuthor
 }
 
-// Review reports whether reviewers have left comments or tracked changes in
-// the document.
+// ChangeAuthor is a person who made tracked changes, and how many.
+type ChangeAuthor struct {
+	Name    string
+	Changes int
+}
+
+// Review reports what reviewers have left in the document: how many comments,
+// and how many tracked changes, of what kind and by whom.
 //
 // The properties of the file do not say, and neither do its settings: they
 // say only whether changes are being tracked now. So the first call reads
-// the document through, looking for a change, and stops at the first one it
-// finds. Later calls return what the first found. That is why this is not
-// part of Info, which costs nothing.
+// the document through: the body, the notes, the headers and the footers.
+// Later calls return what the first found. That is why this is not part of
+// Info, which costs nothing.
 //
 // A part that is damaged is searched as far as it can be read, with a
 // warning. The error is non-nil only when a limit is exceeded or the context
@@ -55,19 +82,25 @@ func (d *Document) Review(ctx context.Context) (Review, error) {
 		}
 		r.Comments = n
 	}
+	var revs wml.Revisions
 	parts := append([]string{d.main, d.footnotes, d.endnotes}, d.margins...)
 	for _, part := range parts {
 		if part == "" {
 			continue
 		}
-		found, err := d.hasChanges(ctx, part)
-		if err != nil {
+		if err := d.countChanges(ctx, part, &revs); err != nil {
 			return Review{}, err
 		}
-		if found {
-			r.TrackedChanges = true
-			break
-		}
+	}
+	r.Changes = revs.Total()
+	r.TrackedChanges = r.Changes > 0
+	k := revs.ByKind
+	r.Insertions = k[wml.RevInsert] + k[wml.RevCellInsert]
+	r.Deletions = k[wml.RevDelete] + k[wml.RevCellDelete]
+	r.Moves = k[wml.RevMoveFrom] + k[wml.RevMoveTo]
+	r.Formatting = k[wml.RevFormat] + k[wml.RevParagraph] + k[wml.RevTable] + k[wml.RevSection] + k[wml.RevCellMerge]
+	for _, name := range revs.Authors {
+		r.Authors = append(r.Authors, ChangeAuthor{name, revs.ByAuthor[name]})
 	}
 	d.review = &r
 	return r, nil
@@ -77,7 +110,7 @@ func (d *Document) Review(ctx context.Context) (Review, error) {
 // the text refers to. Word neither shows nor counts a comment without a
 // reference.
 func (d *Document) countComments(ctx context.Context) (int, error) {
-	refs, err := d.commentRefs(ctx)
+	refs, err := d.commentRefs(ctx, body.Accept)
 	if err != nil {
 		return 0, err
 	}
@@ -96,14 +129,22 @@ func (d *Document) countComments(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// hasChanges reports whether a part has a tracked change in it.
-func (d *Document) hasChanges(ctx context.Context, part string) (bool, error) {
-	found := false
-	err := d.scan(ctx, part, func(_ depther, el xml.StartElement) bool {
-		found = el.Name.Space == wml.NS && revisions[el.Name.Local]
-		return found
-	})
-	return found, err
+// countChanges adds the tracked changes of a part. Damage in the part ends
+// the count with a warning; a limit or a cancelled context is an error.
+func (d *Document) countChanges(ctx context.Context, part string, revs *wml.Revisions) error {
+	x, c, err := d.pkg.QuickXML(ctx, part, body.Understood, wml.RevisionAttrs)
+	if err == nil {
+		err = revs.Read(x)
+		c.Close()
+	}
+	if err == nil || err == io.EOF {
+		return nil
+	}
+	if stop(err) {
+		return err
+	}
+	d.log.Add(WarnReview, "%s could not be read to its end while counting tracked changes: %v", part, err)
+	return nil
 }
 
 type depther interface{ Depth() int }
@@ -133,16 +174,4 @@ func (d *Document) scan(ctx context.Context, part string, f func(x depther, el x
 	}
 	d.log.Add(WarnReview, "%s could not be read to its end while looking for comments and tracked changes: %v", part, err)
 	return nil
-}
-
-// revisions is the elements that record a tracked change (ECMA-376 Part 1,
-// 17.13.5): text and paragraph marks inserted, deleted and moved, table rows
-// and cells inserted, deleted and merged, and properties changed.
-var revisions = map[string]bool{
-	"ins": true, "del": true, "moveFrom": true, "moveTo": true,
-	"cellIns": true, "cellDel": true, "cellMerge": true,
-	"rPrChange": true, "pPrChange": true, "sectPrChange": true, "numberingChange": true,
-	"tblPrChange": true, "tblPrExChange": true, "tblGridChange": true, "trPrChange": true, "tcPrChange": true,
-	"customXmlInsRangeStart": true, "customXmlDelRangeStart": true,
-	"customXmlMoveFromRangeStart": true, "customXmlMoveToRangeStart": true,
 }

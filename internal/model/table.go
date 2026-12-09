@@ -349,8 +349,16 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 	segs := segments(in, heading, cellLine)
 	link := ""
 	marked := false // a highlight is open
+	var chg Change  // the change whose marks are open
+	closeChange := func() {
+		if chg.Kind != Unchanged {
+			_, close := chg.marks()
+			sb.WriteString(close + htmlText.Replace(chg.attribution(func(s string) string { return s })))
+			chg = Change{}
+		}
+	}
 	for _, s := range segs {
-		if s.link != link || s.isBrk || s.ref != "" || s.comment != nil {
+		if s.link != link || s.isBrk || s.ref != "" || s.comment != nil || !s.chg.same(chg) {
 			if link != "" {
 				sb.WriteString("</a>")
 			}
@@ -358,9 +366,13 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 		}
 		// A comment and the text it is about are CriticMarkup here too, as
 		// text: it is not Markdown, and it reads the same as in a paragraph.
-		if marked && (!s.mark || s.isBrk || s.comment != nil) {
+		// So are tracked changes, whose marks take the place of a highlight.
+		if marked && (!s.mark || s.isBrk || s.comment != nil || s.chg.Kind != Unchanged) {
 			sb.WriteString(markClose)
 			marked = false
+		}
+		if !s.chg.same(chg) || s.isBrk || s.comment != nil {
+			closeChange()
 		}
 		if s.isBrk {
 			sb.WriteString("<br>")
@@ -370,7 +382,12 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 			sb.WriteString(htmlText.Replace(s.comment.critic()))
 			continue
 		}
-		if s.mark && !marked {
+		if s.chg.Kind != Unchanged && chg.Kind == Unchanged {
+			chg = s.chg
+			open, _ := chg.marks()
+			sb.WriteString(open)
+		}
+		if s.mark && !marked && chg.Kind == Unchanged {
 			sb.WriteString(markOpen)
 			marked = true
 		}
@@ -402,4 +419,5 @@ func htmlInlines(sb *strings.Builder, in []Inline, heading bool) {
 	if marked {
 		sb.WriteString(markClose)
 	}
+	closeChange()
 }

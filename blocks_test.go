@@ -436,6 +436,40 @@ func TestLinearTime(t *testing.T) {
 		t.Errorf("lists: 10 times the document took %s against %s: more than 30 times as long", large, small)
 	}
 	t.Logf("lists: 5,000 paragraphs: %s; 50,000 paragraphs: %s", small, large)
+
+	// Tracked changes shown, and counted, with a thousand authors and move
+	// ranges and fields that never end.
+	changed := func(n int) []byte {
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			by := fmt.Sprintf(` w:author="Author %d" w:date="2026-01-05T10:00:00Z"`, i%1000)
+			sb.WriteString(para(fmt.Sprintf(`<w:moveFromRangeStart w:id="%d" w:name="m"/>`, i), r("Clause "),
+				fmt.Sprintf(`<w:del w:id="%d"%s><w:r><w:delText>%x</w:delText></w:r></w:del>`, i, by, i*7919),
+				fmt.Sprintf(`<w:ins w:id="%d"%s>%s</w:ins>`, i, by, r(fmt.Sprintf("%x ", i*i))),
+				`<w:r><w:fldChar w:fldCharType="begin"/></w:r>`, r("the quick brown fox.")))
+		}
+		return docxtest.New().Body(sb.String()).Bytes()
+	}
+	timeChanged := func(data []byte) time.Duration {
+		best := time.Hour
+		for i := 0; i < 3; i++ {
+			doc := mustOpen(t, data)
+			start := time.Now()
+			if err := doc.WriteMarkdown(ctx, &bytes.Buffer{}, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{TrackedChanges: undocx.ShowMarkup}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := doc.Review(ctx); err != nil {
+				t.Fatal(err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	small, large = timeChanged(changed(5000)), timeChanged(changed(50000))
+	if large > 30*small {
+		t.Errorf("changes: 10 times the document took %s against %s: more than 30 times as long", large, small)
+	}
+	t.Logf("changes: 5,000 paragraphs: %s; 50,000 paragraphs: %s", small, large)
 }
 
 func FuzzBody(f *testing.F) {
@@ -479,5 +513,12 @@ func FuzzBody(f *testing.F) {
 		if !strings.Contains(md, "\uFFFD") && strings.ContainsRune(text, 0) {
 			t.Fatalf("a NUL in the text")
 		}
+		// The other two ways of reading tracked changes go through other
+		// paths of the reader.
+		for _, mode := range []undocx.ChangeMode{undocx.ShowMarkup, undocx.RejectAll} {
+			doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{TrackedChanges: mode}})
+			doc.Text(ctx, undocx.ReadOptions{TrackedChanges: mode})
+		}
+		doc.Review(ctx)
 	})
 }

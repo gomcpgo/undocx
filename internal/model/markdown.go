@@ -54,10 +54,14 @@ func (b Block) plain() string {
 	case Note:
 		return b.noteText()
 	}
-	if b.Label != "" {
-		return b.Label + " " + PlainText(b.Inlines)
+	text := PlainText
+	if changed(b.Inlines) {
+		text = plainChanged
 	}
-	return PlainText(b.Inlines)
+	if b.Label != "" {
+		return b.Label + " " + text(b.Inlines)
+	}
+	return text(b.Inlines)
 }
 
 // Markdown returns the block as Markdown, without a newline at its end.
@@ -159,6 +163,7 @@ type segment struct {
 	ref     string       // the name of a note referred to here
 	mark    bool         // a comment is about this text
 	comment *CommentData // a comment stands here
+	chg     Change       // the tracked change this is part of, shown as marks
 }
 
 // lineMode says what a line break in the content becomes.
@@ -180,15 +185,17 @@ func segments(in []Inline, heading bool, mode lineMode) []segment {
 	for _, x := range in {
 		switch x.Kind {
 		case Break:
-			if mode == flat || heading && mode == lines {
-				segs = append(segs, segment{text: " ", mark: x.Commented})
+			// A deleted line break is not one in the text: it is part of what
+			// was deleted.
+			if mode == flat || heading && mode == lines || x.Change.Kind == Deleted {
+				segs = append(segs, segment{text: " ", mark: x.Commented, chg: x.Change})
 			} else {
 				segs = append(segs, segment{isBrk: true})
 			}
 			continue
 		case NoteRef:
 			if x.Note != "" {
-				segs = append(segs, segment{ref: x.Note, mark: x.Commented})
+				segs = append(segs, segment{ref: x.Note, mark: x.Commented, chg: x.Change})
 			}
 			continue
 		case Comment:
@@ -209,7 +216,7 @@ func segments(in []Inline, heading bool, mode lineMode) []segment {
 		set(x.Superscript, super)
 		set(x.Subscript, sub)
 		set(x.Code, code)
-		segs = append(segs, segment{text: x.Text, m: m, link: x.Link, mark: x.Commented})
+		segs = append(segs, segment{text: x.Text, m: m, link: x.Link, mark: x.Commented, chg: x.Change})
 	}
 	// White space between two parts of the same link belongs to the link.
 	for i := range segs {
@@ -260,12 +267,16 @@ func render(in []Inline, heading, start bool, mode lineMode) string {
 			i++
 			continue
 		}
-		// A stretch of text that a comment is about, or one that none is.
-		j := i
-		for j < len(segs) && !segs[j].isBrk && segs[j].comment == nil && segs[j].mark == segs[i].mark {
-			j++
-		}
+		// A stretch of text that a comment is about, or one that none is,
+		// and that one change touches, or none.
+		j := end(segs, i)
 		atStart := mode == lines && sb.Len() == lineStart && (start || lineStart > 0)
+		if segs[i].chg.Kind != Unchanged {
+			// The marks of a change take the place of a highlight, which
+			// CriticMarkup cannot nest them in.
+			i, after = changeMarks(&sb, segs, i, j, atStart)
+			continue
+		}
 		if !segs[i].mark {
 			stretch(&sb, segs[i:j], atStart)
 			i = j
@@ -288,6 +299,59 @@ func render(in []Inline, heading, start bool, mode lineMode) string {
 		i = j
 	}
 	return strings.TrimRight(sb.String()+after, " \t")
+}
+
+// end returns where the stretch of segments that begins at i ends: at a line
+// break, at a comment, or where the highlight or the change differs.
+func end(segs []segment, i int) int {
+	j := i
+	for j < len(segs) && !segs[j].isBrk && segs[j].comment == nil && segs[j].mark == segs[i].mark && segs[j].chg.same(segs[i].chg) {
+		j++
+	}
+	return j
+}
+
+// changeMarks writes the stretch of segments from i to j, which a tracked
+// change touches, in CriticMarkup, followed by who made the change and when.
+// A deletion followed straight by an insertion by the same person on the
+// same day is one substitution. It returns where it stopped, and the white
+// space that ended the stretch, which is written after anything that is
+// attached to it. The marks hug the text, as bold does.
+func changeMarks(sb *strings.Builder, segs []segment, i, j int, atStart bool) (int, string) {
+	c := segs[i].chg
+	split := func(from, to int) (lead, core, trail string) {
+		var b strings.Builder
+		stretch(&b, segs[from:to], false)
+		s := b.String()
+		core = strings.TrimSpace(s)
+		lead = s[:strings.Index(s, core)]
+		return lead, core, s[len(lead)+len(core):]
+	}
+	lead, core, trail := split(i, j)
+	if atStart {
+		lead = ""
+	}
+	esc := func(s string) string { return escape(s, false) }
+	if c.Kind == Deleted && !c.Moved && core != "" && trail == "" && j < len(segs) && !segs[j].isBrk && segs[j].comment == nil {
+		n := segs[j].chg
+		if n.Kind == Inserted && !n.Moved && n.who() == c.who() && n.day() == c.day() {
+			k := end(segs, j)
+			if lead2, core2, trail2 := split(j, k); core2 != "" && lead2 == "" {
+				sb.WriteString(lead + subOpen + core + subArrow + core2 + subClose + c.attribution(esc))
+				return k, trail2
+			}
+		}
+	}
+	switch {
+	case core == "" && c.Kind == Deleted:
+		// Deleted white space: the words on either side meet.
+		return j, ""
+	case core == "":
+		return j, lead + trail
+	}
+	open, close := c.marks()
+	sb.WriteString(lead + open + core + close + c.attribution(esc))
+	return j, trail
 }
 
 // stretch writes segments that have no line break and no comment among them:
@@ -452,7 +516,9 @@ func escape(s string, atLineStart bool) string {
 		case '&':
 			esc = entity(rest[i:])
 		case '~':
-			esc = prev == '~' || next == '~'
+			// ~~ is struck-out text, and ~> parts the two halves of a
+			// substitution in CriticMarkup.
+			esc = prev == '~' || next == '~' || next == '>'
 		case '{':
 			// What would open a piece of CriticMarkup: {++ {-- {~~ {== {>>
 			esc = criticMark(rest[i+1:], "+-~=>")
