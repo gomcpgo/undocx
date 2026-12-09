@@ -275,7 +275,7 @@ func (d *Document) prepare(ctx context.Context) error {
 // its notes. Damage is not reported here: the reading of the body meets the
 // same damage and reports it, and the sections before it are still used.
 func (d *Document) sections(ctx context.Context) (wml.Sections, error) {
-	x, c, err := d.pkg.XML(ctx, d.main, body.Understood)
+	x, c, err := d.pkg.QuickXML(ctx, d.main, body.Understood, wml.SectionAttrs)
 	if err != nil {
 		if stop(err) {
 			return wml.Sections{}, err

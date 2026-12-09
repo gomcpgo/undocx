@@ -79,11 +79,21 @@ func (s *Sections) add(sec Section) {
 	s.count++
 }
 
+// SectionAttrs reports the elements whose attributes ReadSections reads, for
+// a quick reader (xmlstream.Options.Quick).
+func SectionAttrs(n xml.Name) bool {
+	switch n.Local {
+	case "numFmt", "numStart", "numRestart":
+		return true
+	}
+	return false
+}
+
 // ReadSections reads the main part from x, which must be at its start, for
-// how each section numbers its notes. A section ends with a paragraph whose
-// properties hold a w:sectPr, and the last one with the w:sectPr of the
-// body. Paragraphs in text boxes end no section. On an error it returns the
-// sections read before it.
+// how each section numbers its notes. x may be quick, with SectionAttrs. A
+// section ends with a paragraph whose properties hold a w:sectPr, and the
+// last one with the w:sectPr of the body. Paragraphs in text boxes end no
+// section. On an error it returns the sections read before it.
 //
 // Word takes the numbering of notes from the sections alone, and ignores
 // what the settings part says.
