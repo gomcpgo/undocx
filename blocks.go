@@ -385,7 +385,7 @@ func (d *Document) commentRefs(ctx context.Context) (*wml.CommentRefs, error) {
 		if part == "" {
 			continue
 		}
-		x, c, err := d.pkg.XML(ctx, part, body.Understood)
+		x, c, err := d.pkg.QuickXML(ctx, part, body.Understood, wml.CommentRefAttrs)
 		if err == nil {
 			err = refs.Read(x)
 			c.Close()

@@ -95,8 +95,14 @@ func NewCommentRefs() *CommentRefs {
 	return &CommentRefs{Live: map[string]int{}, Any: map[string]bool{}}
 }
 
-// Read adds the references of a part, read from x at its start. On an error
-// it keeps those read before it.
+// CommentRefAttrs reports the elements whose attributes CommentRefs.Read
+// reads, for a quick reader (xmlstream.Options.Quick).
+func CommentRefAttrs(n xml.Name) bool {
+	return n.Space == NS && n.Local == "commentReference"
+}
+
+// Read adds the references of a part, read from x at its start; x may be
+// quick, with CommentRefAttrs. On an error it keeps those read before it.
 func (r *CommentRefs) Read(x *xmlstream.Reader) error {
 	deleted := 0 // the depth of the deletion being read, or 0
 	for {
