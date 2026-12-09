@@ -74,6 +74,10 @@ type gridCell struct {
 	col, span int
 	merge     wml.Merge // its part in a merge down rows
 	blocks    []model.Block
+	// start and end are the grid lines of the file where the cell starts
+	// and ends, which stay as read when col and span become the columns a
+	// reader sees.
+	start, end int
 }
 
 // closeTables ends the cells, rows and tables whose elements lie deeper
@@ -130,7 +134,7 @@ func (w *walker) endRow(t *table) {
 			continue
 		}
 		across = c.props.HMerge != wml.MergeNone
-		cells = append(cells, gridCell{col, span, c.props.VMerge, c.blocks})
+		cells = append(cells, gridCell{col: col, span: span, merge: c.props.VMerge, blocks: c.blocks})
 		col += span
 	}
 	if len(cells) == 0 {
@@ -239,6 +243,7 @@ func columns(rows []gridRow, widths []int) int {
 	for _, r := range rows {
 		for i := range r.cells {
 			c := &r.cells[i]
+			c.start, c.end = c.col, c.col+c.span
 			c.col, c.span = index[c.col], index[c.col+c.span]-index[c.col]
 		}
 	}
@@ -247,8 +252,16 @@ func columns(rows []gridRow, widths []int) int {
 
 // vmerge is a cell that the cell under it may be merged into.
 type vmerge struct {
-	col, span int
-	cell      *model.Cell
+	col, span  int
+	start, end int // its grid lines in the file
+	cell       *model.Cell
+}
+
+// continues reports whether a cell marked as continuing a merge belongs to
+// this one: it covers the same columns a reader sees, and it starts or ends
+// on the same grid line of the file.
+func (m vmerge) continues(c gridCell) bool {
+	return m.col == c.col && m.span == c.span && (m.start == c.start || m.end == c.end)
 }
 
 // handOn makes a block of the rows read since the last one, and hands it
@@ -257,8 +270,10 @@ type vmerge struct {
 //
 // A cell marked as continuing a merge down rows is part of the cell above
 // it when that one starts in the same column, covers as many columns and is
-// merged itself. Otherwise it is a cell of its own: LibreOffice reads such a
-// cell so, and its text is not lost.
+// merged itself, and when the two start or end on the same grid line of the
+// file. Otherwise it is a cell of its own, and its text is shown: Word
+// shows a continuation whose start and end are both off the cell above,
+// however little, as a cell of its own.
 func (w *walker) handOn(t *table) {
 	rows, repeated := t.rows, t.repeated
 	t.rows, t.repeated = nil, 0
@@ -280,7 +295,7 @@ func (w *walker) handOn(t *table) {
 				for k < len(merges) && merges[k].col < c.col {
 					k++
 				}
-				if k < len(merges) && merges[k].col == c.col && merges[k].span == c.span {
+				if k < len(merges) && merges[k].continues(c) {
 					merges[k].cell.RowSpan++
 					next = append(next, merges[k])
 					if len(c.blocks) > 0 && i >= repeated {
@@ -293,7 +308,7 @@ func (w *walker) handOn(t *table) {
 			if c.merge != wml.MergeNone {
 				// row.Cells has room for every cell of the row, so it
 				// does not move and the pointer stays good.
-				next = append(next, vmerge{c.col, c.span, &row.Cells[len(row.Cells)-1]})
+				next = append(next, vmerge{c.col, c.span, c.start, c.end, &row.Cells[len(row.Cells)-1]})
 			}
 			if len(c.blocks) > 0 {
 				content = content || i >= repeated
