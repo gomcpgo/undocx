@@ -40,6 +40,9 @@ type counters struct {
 	count   [wml.Levels]int
 	used    [wml.Levels]bool // the level has a number since it last restarted
 	pending [wml.Levels]int  // a start override waiting for the level's next use, plus one
+	// last is the level the previous paragraph of the list counted at,
+	// plus one, or 0 before the first.
+	last int
 }
 
 // item is the numbering of one paragraph.
@@ -83,18 +86,26 @@ func (l *lists) number(props wml.ParaProps) (item, bool) {
 			levels[i] = o
 		}
 	}
-	if !props.Num.HasLevel {
-		level = l.styleLevel(props.Style, levels, level)
-	}
-	if !levels[level].Defined {
-		return item{}, false
-	}
-
 	c := l.counters[def]
 	if c == nil {
 		c = &counters{def: def}
 		l.counters[def] = c
 	}
+	// A level past the last one the list defines counts as the level after
+	// the one the previous paragraph of the list counted at, or as the first
+	// level when it comes first, and counts nothing when that level is past
+	// the end too. A level inside the list that the list leaves out counts
+	// as itself. Either way the paragraph shows no label. This is what Word
+	// does with documents built for the purpose; the standard does not say.
+	defined := levels[level].Defined
+	if n := definedLevels(levels); level >= n {
+		level = c.last
+		if level >= n {
+			c.last = level + 1
+			return item{}, false
+		}
+	}
+	c.last = level + 1
 	if !l.seen[num] {
 		l.seen[num] = true
 		for i, o := range inst.Overrides {
@@ -116,7 +127,32 @@ func (l *lists) number(props wml.ParaProps) (item, bool) {
 	if props.SectionEnd && def.RestartAfterBreak {
 		*c = counters{def: def}
 	}
+	if !defined {
+		return item{}, false
+	}
 	return it, true
+}
+
+// definedLevels returns the number of levels of a list up to the last one
+// it defines.
+func definedLevels(levels [wml.Levels]wml.Level) int {
+	for i := wml.Levels; i > 0; i-- {
+		if levels[i-1].Defined {
+			return i
+		}
+	}
+	return 0
+}
+
+// take adds what another set of lists counted about the document to this
+// one, so that the warnings speak for both.
+func (l *lists) take(o *lists) {
+	l.missing += o.missing
+	o.missing = 0
+	for k, v := range o.formats {
+		l.formats[k] += v
+	}
+	clear(o.formats)
 }
 
 // numPr finds the numbering instance and level of a paragraph: from its own
@@ -142,27 +178,6 @@ func (l *lists) styleID(id string) string {
 		return st.ID
 	}
 	return ""
-}
-
-// styleLevel returns the level tied to the paragraph's style by a w:pStyle
-// in the list definition, or level when there is none. The standard makes
-// this tie decide the level of a paragraph numbered through its style
-// (17.9.23); Word writes the same level in the style's own w:ilvl.
-func (l *lists) styleLevel(styleID string, levels [wml.Levels]wml.Level, level int) int {
-	found := -1
-	l.styles.Chain(l.styleID(styleID), func(id string) bool {
-		for i, lv := range levels {
-			if lv.Defined && lv.Style != "" && lv.Style == id {
-				found = i
-				return false
-			}
-		}
-		return true
-	})
-	if found >= 0 {
-		return found
-	}
-	return level
 }
 
 // use gives level k its next number, and restarts the levels below it that
