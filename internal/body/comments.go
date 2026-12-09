@@ -58,12 +58,18 @@ type CommentsPart struct {
 	// replies to which, and which are resolved. It is empty for a document
 	// that has no such part.
 	Threads []wml.CommentEx
+	// Refs is where the text refers to each comment, or nil when that is
+	// not known. When it is known, a comment that the text does not refer
+	// to outside deleted text marks no text, and replies are in the order
+	// of their references.
+	Refs *wml.CommentRefs
 	// Close releases the part. It may be nil.
 	Close func()
 }
 
 // comment is one comment of the comments part.
 type comment struct {
+	id   string
 	data model.CommentData
 	// paraIDs is the IDs of its paragraphs, which the extended comments part
 	// names it by.
@@ -92,6 +98,8 @@ type comment struct {
 type commentState struct {
 	loaded bool
 	byID   map[string]*comment
+	// refs is where the text refers to each comment, or nil.
+	refs *wml.CommentRefs
 
 	missing int // references to comments the document does not have
 	hidden  int // references in text that is not shown
@@ -112,7 +120,9 @@ func (w *walker) rangeStart(el xml.StartElement) error {
 	}
 	id := strings.TrimSpace(wml.Attr(el, "id"))
 	c := cs.byID[id]
-	if c == nil || c.top.shown || len(w.ranges) >= maxRanges || w.open(id) >= 0 {
+	if c == nil || c.top.shown || len(w.ranges) >= maxRanges || w.open(id) >= 0 || !cs.live(id) {
+		// Word shows no comment that the text does not refer to, and
+		// removes one whose reference is deleted. Its text is not marked.
 		return nil
 	}
 	r := &openRange{id: id, top: c.top, start: w.pos}
@@ -126,6 +136,16 @@ func (w *walker) rangeStart(el xml.StartElement) error {
 	}
 	w.ranges = append(w.ranges, r)
 	return nil
+}
+
+// live reports whether the text refers to a comment outside deleted text,
+// or whether that is not known.
+func (cs *commentState) live(id string) bool {
+	if cs.refs == nil {
+		return true
+	}
+	_, ok := cs.refs.Live[id]
+	return ok
 }
 
 // open returns where in w.ranges the comment with the given ID is, or -1.
@@ -278,7 +298,8 @@ func (w *walker) loadComments() error {
 	child.box = 1
 	list, err := child.readComments(cs.byID)
 	w.merge(child)
-	thread(list, part.Threads)
+	cs.refs = part.Refs
+	thread(list, part.Threads, cs)
 	if err != nil {
 		if !errors.Is(err, diag.ErrDamaged) {
 			return err
@@ -301,7 +322,7 @@ func (w *walker) readComments(byID map[string]*comment) ([]*comment, error) {
 		if _, twice := byID[id]; twice || id == "" {
 			return false
 		}
-		cur = &comment{data: model.CommentData{
+		cur = &comment{id: id, data: model.CommentData{
 			Author:   strings.TrimSpace(wml.Attr(el, "author")),
 			Initials: strings.TrimSpace(wml.Attr(el, "initials")),
 			Date:     wml.ParseTime(wml.Attr(el, "date")),
@@ -369,7 +390,12 @@ func (w *walker) stories(name string, take func(xml.StartElement) bool, done fun
 // still threads. A reply to a reply belongs to the comment the thread began
 // with, which is how Word shows it; replies that name each other in a circle
 // are cut where the circle closes.
-func thread(list []*comment, ex []wml.CommentEx) {
+//
+// When where the text refers to each comment is known, replies are in the
+// order of their references, as Word lists and prints them, and a reply the
+// text does not refer to outside deleted text is left out, as Word leaves
+// out any such comment. Otherwise replies are in the order of the part.
+func thread(list []*comment, ex []wml.CommentEx, cs *commentState) {
 	if len(ex) > 0 {
 		byPara := map[string]*comment{}
 		for _, c := range list {
@@ -413,8 +439,18 @@ func thread(list []*comment, ex []wml.CommentEx) {
 	}
 	for _, c := range list {
 		c.paraIDs = nil
-		if c.top != c {
+		if c.top != c && cs.live(c.id) {
 			c.top.replies = append(c.top.replies, c)
+		}
+	}
+	if cs.refs == nil {
+		return
+	}
+	for _, c := range list {
+		if len(c.replies) > 1 {
+			slices.SortStableFunc(c.replies, func(a, b *comment) int {
+				return cs.refs.Live[a.id] - cs.refs.Live[b.id]
+			})
 		}
 	}
 }

@@ -90,12 +90,20 @@ func TestComments(t *testing.T) {
 			"Grew 12 percent last year.\n[Comment by Ann Lee, 2026-02-01, resolved: Check this figure.]\n[Reply by Raj Patel, 2026-02-02: Checked.]\n[Reply by Ann Lee, 2026-02-03: Thanks.]\n",
 		},
 		{
-			"a reply to a reply belongs to the comment the thread began with; replies come in the order of the part, wherever their references are",
+			"a reply to a reply belongs to the comment the thread began with; replies come in the order of their references, not of the part",
 			docxtest.New().Comments(cm(1, "One.") + cm(2, "Two.") + cm(3, "Three.") + cm(4, "Other.")).
 				CommentsExtended(ex(1, 0, false) + ex(2, 1, false) + ex(3, 2, false) + ex(4, 0, false)).
 				Body(para(r("A "), from(3), from(1), from(2), r("b"), to(3), to(2), to(1), r(" c "), on(4, "d"))),
-			"A {==b==}{>>Ann Lee, 2026-02-01: One.<<}{>>Ann Lee, 2026-02-01, reply: Two.<<}{>>Ann Lee, 2026-02-01, reply: Three.<<} c {==d==}{>>Ann Lee, 2026-02-01: Other.<<}\n",
-			"A b c d\n[Comment by Ann Lee, 2026-02-01: One.]\n[Reply by Ann Lee, 2026-02-01: Two.]\n[Reply by Ann Lee, 2026-02-01: Three.]\n[Comment by Ann Lee, 2026-02-01: Other.]\n",
+			"A {==b==}{>>Ann Lee, 2026-02-01: One.<<}{>>Ann Lee, 2026-02-01, reply: Three.<<}{>>Ann Lee, 2026-02-01, reply: Two.<<} c {==d==}{>>Ann Lee, 2026-02-01: Other.<<}\n",
+			"A b c d\n[Comment by Ann Lee, 2026-02-01: One.]\n[Reply by Ann Lee, 2026-02-01: Three.]\n[Reply by Ann Lee, 2026-02-01: Two.]\n[Comment by Ann Lee, 2026-02-01: Other.]\n",
+		},
+		{
+			"a reply the text does not refer to is left out, as Word leaves it out; so is the highlight of a comment with a range and no reference",
+			docxtest.New().Comments(cm(1, "One.") + cm(2, "Two.") + cm(3, "No mark.") + cm(4, "Range only.")).
+				CommentsExtended(ex(1, 0, false) + ex(2, 1, false) + ex(3, 1, false)).
+				Body(para(r("A "), from(1), from(2), from(3), r("b"), to(1), to(2), `<w:commentRangeEnd w:id="3"/>`, r(" "), from(4), r("c"), `<w:commentRangeEnd w:id="4"/>`, r("."))),
+			"A {==b==}{>>Ann Lee, 2026-02-01: One.<<}{>>Ann Lee, 2026-02-01, reply: Two.<<} c.\n",
+			"A b c.\n[Comment by Ann Lee, 2026-02-01: One.]\n[Reply by Ann Lee, 2026-02-01: Two.]\n",
 		},
 		{
 			"without the part that says so, every comment stands alone; two comments on the very same text need not say what they are about",
@@ -356,6 +364,13 @@ func TestCommentWarnings(t *testing.T) {
 			undocx.WarnComments,
 		},
 		{
+			"a comment whose reference is deleted is left out and marks no text, though its text stays; so is a reply whose reference is deleted",
+			docxtest.New().Comments(cm(1, "Mark deleted.") + cm(2, "Kept.") + cm(3, "Reply deleted.")).CommentsExtended(ex(2, 0, false) + ex(3, 2, false)).
+				Body(para(from(1), r("Kept three."), `<w:commentRangeEnd w:id="1"/>`, deleted(cmRef(1)), r(" "), from(2), from(3), r("four"), to(2), `<w:commentRangeEnd w:id="3"/>`, deleted(cmRef(3)))).Bytes(),
+			"Kept three. {==four==}{>>Ann Lee, 2026-02-01: Kept.<<}\n",
+			undocx.WarnComments,
+		},
+		{
 			"a reference to a comment that is not there is left out, and a mark for one highlights nothing",
 			docxtest.New().Comments(cm(1, "There.")).Body(para(from(7), r("A "), on(1, "b"), r(" c"), to(7), r(" d"))).Bytes(),
 			"A {==b==}{>>Ann Lee, 2026-02-01: There.<<} c d\n",
@@ -400,7 +415,7 @@ func TestCommentWarnings(t *testing.T) {
 		}
 	}
 	// Left out, comments are not looked for, so nothing is said about them.
-	doc := mustOpen(t, cases[2].doc)
+	doc := mustOpen(t, cases[3].doc)
 	if md, err := doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{OmitComments: true}}); err != nil || md != "A b\n" || codes(doc) != "" {
 		t.Errorf("%q, %v, warnings %q", md, err, codes(doc))
 	}
@@ -464,8 +479,8 @@ func TestReview(t *testing.T) {
 		want undocx.Review
 	}{
 		{"nothing", docxtest.New().Body(p("Text.")), undocx.Review{}},
-		{"comments are counted with their replies, shown or not", docxtest.New().Comments(cm(1, "One.") + cm(2, "Two.") + cm(3, "Nowhere.")).CommentsExtended(ex(2, 1, false)).
-			Body(para(on(1, "a"), on(2, "b"))), undocx.Review{Comments: 3}},
+		{"comments are counted with their replies, and with those on deleted text; one the text does not refer to is not", docxtest.New().Comments(cm(1, "One.") + cm(2, "Two.") + cm(3, "Nowhere.") + cm(4, "Range only.") + cm(5, "Deleted.")).CommentsExtended(ex(2, 1, false)).
+			Body(para(on(1, "a"), on(2, "b"), from(4), r("c"), `<w:commentRangeEnd w:id="4"/>`, `<w:del`+rev+`>`+cmRef(5)+`</w:del>`)), undocx.Review{Comments: 3, TrackedChanges: true}},
 		{"inserted text", docxtest.New().Body(para(r("A "), `<w:ins`+rev+`>`+r("new")+`</w:ins>`)), undocx.Review{TrackedChanges: true}},
 		{"deleted text", docxtest.New().Body(para(r("A "), `<w:del`+rev+`><w:r><w:delText>old</w:delText></w:r></w:del>`)), undocx.Review{TrackedChanges: true}},
 		{"moved text", docxtest.New().Body(para(`<w:moveTo` + rev + `>` + r("here") + `</w:moveTo>`)), undocx.Review{TrackedChanges: true}},

@@ -360,6 +360,10 @@ func (d *Document) openComments(ctx context.Context) (*body.CommentsPart, error)
 			d.log.Add(WarnComments, "which comments are replies, and which are resolved, could not be read in full: %v", err)
 		}
 	}
+	refs, err := d.commentRefs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	x, c, err := d.pkg.XML(ctx, d.comments, body.Understood)
 	if err != nil {
 		if stop(err) {
@@ -368,7 +372,29 @@ func (d *Document) openComments(ctx context.Context) (*body.CommentsPart, error)
 		d.log.Add(WarnComments, "the comments could not be read: %v", err)
 		return nil, nil
 	}
-	return &body.CommentsPart{X: x, Links: links, Threads: threads, Close: func() { c.Close() }}, nil
+	return &body.CommentsPart{X: x, Links: links, Threads: threads, Refs: refs, Close: func() { c.Close() }}, nil
+}
+
+// commentRefs reads where the text refers to each comment: the main part,
+// then the footnotes and the endnotes, which may have comments of their own.
+// Damage is not reported here: reading the text meets the same damage and
+// reports it, and the references before it are still used.
+func (d *Document) commentRefs(ctx context.Context) (*wml.CommentRefs, error) {
+	refs := wml.NewCommentRefs()
+	for _, part := range []string{d.main, d.footnotes, d.endnotes} {
+		if part == "" {
+			continue
+		}
+		x, c, err := d.pkg.QuickXML(ctx, part, body.Understood, wml.CommentRefAttrs)
+		if err == nil {
+			err = refs.Read(x)
+			c.Close()
+		}
+		if err != nil && stop(err) {
+			return nil, err
+		}
+	}
+	return refs, nil
 }
 
 // Blocks returns an iterator over the blocks of the document, in reading
