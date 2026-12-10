@@ -710,6 +710,66 @@ func Fixtures() []Fixture {
 			MustNot: []string{"FORMTEXT", "FORMCHECKBOX", "FORMDROPDOWN", "Red"},
 		},
 		{
+			Name:  "objects",
+			About: "embedded and linked OLE objects: equations of older editors, a worksheet, a document, one of a kind not known, one in hidden text",
+			Doc: func() *Doc {
+				return New().Body(
+					Para(R("Energy is "), OLE("Equation.DSMT4", false, ""), R(" as stated.")),
+					Para(R("Older: "), OLE("Equation.3", false, ""), R(" holds.")),
+					Para(R("The figures: "), OLE("Excel.Sheet.12", false, "Quarterly figures")),
+					Para(OLE("Word.Document.8", true, "")),
+					Para(R("Unknown: "), OLE("Acme.Gadget.7", false, "")),
+					Para(`<w:r><w:object><w:objectEmbed w:progId="Visio.Drawing.15" w:drawAspect="content"/></w:object></w:r>`),
+					Para(R("Hidden: "), `<w:r><w:rPr><w:vanish/></w:rPr><w:object><o:OLEObject Type="Embed" ProgID="HIDDENOBJECT.1"/></w:object></w:r>`, R("none.")))
+			},
+			Text:        lines("Energy is as stated.", "Older: holds.", "The figures:", "Unknown:", "Hidden: none."),
+			Must:        []string{"Energy is [equation (MathType)] as stated.", "Older: [equation (Equation Editor)] holds.", "The figures: [embedded Excel worksheet: Quarterly figures]", "[linked Word document]", "Unknown: [embedded object (Acme.Gadget.7)]", "[embedded Visio drawing]", "Hidden: none."},
+			MustNot:     []string{"HIDDENOBJECT"},
+			Markdown:    []string{"Energy is <!-- equation (MathType) --> as stated.", "<!-- embedded Excel worksheet: Quarterly figures -->", "<!-- linked Word document -->", "<!-- embedded Visio drawing -->"},
+			MarkdownNot: []string{"[equation"},
+		},
+		{
+			Name:  "hidden-mark",
+			About: "a numbered paragraph whose mark is hidden, which runs into the next, and one whose text and mark are hidden",
+			Doc: func() *Doc {
+				hidden := `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:vanish/></w:rPr>`
+				return New().Numbering(AbstractNum(0, Lvl(0, 1, "decimal", "%1.", ""))+Num(1, 0, "")).
+					Body(PNum(1, 0, "One"),
+						PPr(hidden, R("Two, mark hidden")),
+						PNum(1, 0, "Three"),
+						PPr(hidden, RPr(`<w:vanish/>`, "HIDDENPARA")),
+						PNum(1, 0, "Four"))
+			},
+			Text:    lines("1. One", "2. Two, mark hiddenThree", "5. Four"),
+			Must:    []string{"1. One", "2. Two, mark hiddenThree", "5. Four"},
+			MustNot: []string{"HIDDENPARA", "3. Three", "4."},
+		},
+		{
+			Name:  "page-breaks",
+			About: "page breaks between, inside and at the ends of paragraphs, a style that starts a new page, and sections that start on a new page, an odd page and the same page",
+			Doc: func() *Doc {
+				page := `<w:r><w:br w:type="page"/></w:r>`
+				return New().Styles(NormalStyle+Style("Chapter", "Chapter", "Normal", `<w:pageBreakBefore/><w:outlineLvl w:val="0"/>`, "")).
+					SectPr(`<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>`).
+					Body(P("Opening text."),
+						Para(page),
+						P("After an empty page."),
+						PStyle("Chapter", "Chapter two"),
+						Para(R("End of the part."), page),
+						Para(page, R("Starts a page.")),
+						Para(R("Before break."), page, R("After break.")),
+						PPr(`<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>`, R("Last of section one.")),
+						P("First of section two."),
+						PPr(`<w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>`, R("Last of section two.")),
+						P("First of section three."),
+						Para(`<w:r><w:lastRenderedPageBreak/><w:t>Last of all.</w:t></w:r>`, page))
+			},
+			Text: lines("Opening text.", "After an empty page.", "Chapter two", "End of the part.", "Starts a page.", "Before break.", "After break.",
+				"Last of section one.", "First of section two.", "Last of section two.", "First of section three.", "Last of all."),
+			Must:        []string{"Opening text.", "After an empty page.", "Chapter two", "End of the part.", "Starts a page.", "Last of all."},
+			MarkdownNot: []string{"page break", "section break"},
+		},
+		{
 			Name:  "drop-cap",
 			About: "a drop cap, which Word stores as a paragraph of its own",
 			Doc: func() *Doc {

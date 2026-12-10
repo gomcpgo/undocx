@@ -300,6 +300,23 @@ By default the document is read as it looks with every change accepted. `ReadOpt
 - **A table of contents is a field** whose result repeats the headings. It is left out unless asked for.
 - **`HYPERLINK` fields and `w:hyperlink` elements become links** when the address is a web, mail or telephone address. Anything else, such as a script or a file path, stays as plain text and is counted in a warning, because the Markdown may be shown by a program that follows links.
 - **Nesting is capped at 64.** Fields begun beyond that are counted, so their ends do not close the wrong field.
+- **A legacy form field shows its state, not its result.** A check box (`FORMCHECKBOX`) is ☒ or ☐ and a drop-down list (`FORMDROPDOWN`) the entry chosen, written where the field begins; any result the field holds is left out, since Word draws the state whatever the result says. A check box is ticked by `w:checked` when it is there, whatever `w:default` says, and by `w:default` otherwise. A drop-down shows the entry `w:result` points at, or else the one `w:default` points at, or else the first; an index past the last entry counts as none. A text input (`FORMTEXT`) is its result. All of this was checked in Word 16 (`wordcheck/rules`, `41-checkbox` and `41-dropdown`).
+
+### Embedded objects
+
+- **An object of another program is named where it stands, and nothing in it is opened.** An OLE object (`w:object` with `o:OLEObject`, `w:objectEmbed` or `w:objectLink`, or an `o:OLEObject` in a VML picture) holds a picture of itself and the other program's data, neither of which is text. Left out, it vanishes from its sentence; an equation of Equation Editor 3.0 or MathType, the most common kind, leaves "where is" behind. So it becomes an inline of its own, `Object`, with what it is, in words, from its ProgID: "equation (MathType)", "Excel worksheet", "Visio drawing", "PDF document", and the ProgID itself for a kind not known. Markdown writes `<!-- embedded Excel worksheet -->`, plain text `[embedded Excel worksheet]`, a linked object says "linked", and the alternative text of its shape follows a colon.
+- **An HTML comment never starts a line with more after it.** At the start of a line Markdown takes `<!--` as the start of an HTML block, which runs to the end of the line, so the rest of the line would be read as HTML. When an object starts a line, what follows goes on the next line. A "--" in a title is written "-", so that nothing ends the comment early.
+- **An ActiveX control (`w:control`) is not an object** and is passed over, as before. Charts and Office Math equations are not OLE objects; they are #14.
+
+### Page breaks
+
+- **Breaks are off by default, and then a page break is a line break,** as it was. A `.docx` does not say where its pages end, only where they are made to, and a model reading the text has little use for either. `ReadOptions.Breaks` marks them.
+- **A break between blocks is a block,** of kind `NewPage`, which Markdown writes `<!-- page break -->` or `<!-- section break (next page) -->` and plain text as a form feed. A page break at the start of a paragraph comes before it, one at its end after it (after its notes and text boxes, which are on the page before), and `w:pageBreakBefore`, from the paragraph or its style, before it. Only a page break with text on both sides stays in its paragraph, as an inline of kind `Break` with `Inline.Break` set to `PageBreak`, written ` <!-- page break --> `. Splitting the paragraph there would make two blocks of one paragraph, and the second would have no label.
+- **Breaks in a row are one, and none comes first or last.** Word makes an empty page of two breaks in a row; the text has nothing to show for it. Of a page break and a section break together, the section break is kept.
+- **A section break is written when the section after it starts on a new page:** next page, odd page or even page. The kind is the `w:type` of the section that follows, read with the numbering of notes on the second, quick pass over the sections. Continuous and next-column sections make no break.
+- **In tables, text boxes, notes and comments a page break stays a line break.** A cell or a box cannot hold a block of the document, and Word does not break a page inside a note.
+- **`w:lastRenderedPageBreak` is ignored.** It is where the last program to lay the document out happened to end a page.
+- Checked in Word 16 (`41-page-breaks`): each paragraph starts on the page these rules say, except that two breaks in a row leave an empty page.
 
 ### Styles and formatting
 
@@ -309,6 +326,7 @@ By default the document is read as it looks with every change accepted. `ReadOpt
 - **Code is a monospace font or a style named for code.** The list of fonts is by name; theme fonts are not resolved.
 - **Text formatted as all capitals stays as typed.** Word shows it in capitals, but the stored text is what copying it out of Word gives, and it keeps the case of names. pandoc capitalises it when the formatting is direct; agreeing with it there lowered agreement elsewhere, and the gain was not worth the rule.
 - **Hidden text is left out**, whether hidden directly or through a style.
+- **A paragraph whose mark is hidden runs on into the next one,** as Word shows it: one paragraph, under the first one's label and of its kind, and both count in their list. If nothing of the first paragraph is shown, nothing runs on, and the next keeps its own label: Word prints `1. One`, `2. Two, mark hiddenThree`, `5. Four` when the fourth paragraph's text and mark are both hidden (`wordcheck/rules`, `37-hidden-mark`, read from the page; COM's `ListString` says `4.`). The mark is hidden by `w:vanish` in the `w:rPr` of the `w:pPr`, or else by the paragraph's style.
 - **Unfilled content controls are left out, with a warning that counts them.** Their content is a prompt such as "Click here to enter text". `ReadOptions.Placeholders` keeps them, which a template needs: in the corpus, some templates are nothing but prompts.
 
 ### Symbols

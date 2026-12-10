@@ -43,8 +43,8 @@ type Cell = model.Cell
 type BlockKind = model.BlockKind
 
 // Inline is a piece of a block's content: a run of text with one set of
-// formatting, a line break, a reference to a footnote or endnote, or a
-// comment on the text before it.
+// formatting, a line break, a reference to a footnote or endnote, a comment
+// on the text before it, or an embedded object.
 type Inline = model.Inline
 
 // InlineKind says what an Inline is.
@@ -59,6 +59,15 @@ type Change = model.Change
 
 // ChangeKind says what a tracked change did to a piece of content.
 type ChangeKind = model.ChangeKind
+
+// ObjectData is an object of another program that the document embeds or
+// links to, such as a worksheet or an equation of an older equation editor.
+// It is the content of an Inline of kind Object.
+type ObjectData = model.ObjectData
+
+// BreakKind says what a break is: a line break, a page break or a section
+// break.
+type BreakKind = model.BreakKind
 
 const (
 	// Paragraph is body text, and anything not recognised as something
@@ -77,6 +86,10 @@ const (
 	// Note is a footnote or an endnote. It follows the block whose text
 	// refers to it. Block.Label is its mark and Block.Note its content.
 	Note = model.Note
+	// NewPage is a page break, or a section break that starts a new page,
+	// between two blocks. Block.Break says which. There are none unless
+	// ReadOptions.Breaks asks for them.
+	NewPage = model.NewPage
 
 	// LabelText is a label Markdown has no list syntax for, such as "4.2",
 	// "(b)" or "Article VII". It is written as text at the start of the
@@ -90,7 +103,8 @@ const (
 
 	// Text is a run of text.
 	Text = model.Text
-	// Break is a line break inside a paragraph.
+	// Break is a line break inside a paragraph, or a page break with text
+	// on both sides of it. Inline.Break says which.
 	Break = model.Break
 	// NoteRef is the place in the text where a footnote or an endnote is
 	// referred to. Inline.Note names the note.
@@ -98,6 +112,23 @@ const (
 	// Comment is a comment on the text, with the replies to it, at the end
 	// of the text it is about. Inline.Comment holds it.
 	Comment = model.Comment
+	// Object is an object of another program that the document embeds or
+	// links to. Inline.Object holds it.
+	Object = model.Object
+
+	// LineBreak is a line break.
+	LineBreak = model.LineBreak
+	// PageBreak is a page break.
+	PageBreak = model.PageBreak
+	// SectionBreak is a section break after which the new section starts
+	// on the next page.
+	SectionBreak = model.SectionBreak
+	// SectionOddPage is a section break after which the new section starts
+	// on the next odd page.
+	SectionOddPage = model.SectionOddPage
+	// SectionEvenPage is a section break after which the new section starts
+	// on the next even page.
+	SectionEvenPage = model.SectionEvenPage
 
 	// Unchanged is content no tracked change touched.
 	Unchanged = model.Unchanged
@@ -186,6 +217,17 @@ type ReadOptions struct {
 	// text. They are kept by default, each where Word anchors it, because a
 	// draft is often passed on for the sake of its comments.
 	OmitComments bool
+	// Breaks marks where the document starts a new page: at a page break,
+	// and at a section break that starts its section on a new page. Such a
+	// break between two blocks is a block of its own, of kind NewPage, which
+	// Markdown writes as a comment, "<!-- page break -->" or "<!-- section
+	// break (next page) -->", and plain text as a form feed. A page break
+	// with text on both sides of it stays in its paragraph, as an Inline of
+	// kind Break. Breaks in a row are one, and none comes first or last.
+	// Page breaks in tables, text boxes, notes and comments stay line
+	// breaks. Off by default, when a page break is a line break: a .docx
+	// does not say where its pages end, only where they are made to.
+	Breaks bool
 }
 
 // ChangeMode says how a document's tracked changes are read.
@@ -491,6 +533,7 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 		cfg := body.Config{
 			Styles: d.styles, Numbering: d.lists, Links: d.links, Log: d.log,
 			TOC: opts.TOC, Placeholders: opts.Placeholders,
+			Breaks:    opts.Breaks,
 			Changes:   opts.TrackedChanges.mode(),
 			Sections:  func() (wml.Sections, error) { return d.sections(ctx) },
 			OpenNotes: func(endnotes bool) (*body.NotesPart, error) { return d.openNotes(ctx, endnotes) },
@@ -601,6 +644,7 @@ func (d *Document) Markdown(ctx context.Context, opts MarkdownOptions) (string, 
 // text. The mark is left out of the text that refers to it. A comment is a
 // line in square brackets after the block it is attached to, with a line for
 // each reply; see Block.Text.
+// A page break, with ReadOptions.Breaks, is a form feed.
 func (d *Document) WriteText(ctx context.Context, w io.Writer, opts ReadOptions) error {
 	for b, err := range d.Blocks(ctx, opts) {
 		if err != nil {

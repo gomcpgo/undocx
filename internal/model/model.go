@@ -7,6 +7,7 @@ package model
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // BlockKind says what part a block plays in the document.
@@ -31,10 +32,16 @@ const (
 	// refers to it. Block.Label is its mark, Block.Note holds its content,
 	// and Block.Inlines is empty.
 	Note
+	// NewPage is a page break, or a section break that starts a new page,
+	// between two blocks. Block.Break says which. It has no content. There
+	// are none unless page breaks are asked for.
+	NewPage
 )
 
 func (k BlockKind) String() string {
 	switch k {
+	case NewPage:
+		return "new page"
 	case Heading:
 		return "heading"
 	case Title:
@@ -92,6 +99,92 @@ type Block struct {
 	Table *TableData
 	// Note is the content of a Note block, and nil for any other kind.
 	Note *NoteData
+	// Break is what a NewPage block is: a page break or a section break.
+	Break BreakKind
+}
+
+// BreakKind says what a break is.
+type BreakKind int8
+
+const (
+	// LineBreak is a line break: the text goes on on the next line.
+	LineBreak BreakKind = iota
+	// PageBreak is a page break: the text goes on on the next page.
+	PageBreak
+	// SectionBreak is a section break: a new section starts on the next
+	// page.
+	SectionBreak
+	// SectionOddPage is a section break after which the new section starts
+	// on the next odd page.
+	SectionOddPage
+	// SectionEvenPage is a section break after which the new section starts
+	// on the next even page.
+	SectionEvenPage
+)
+
+func (k BreakKind) String() string {
+	switch k {
+	case PageBreak:
+		return "page break"
+	case SectionBreak:
+		return "section break (next page)"
+	case SectionOddPage:
+		return "section break (odd page)"
+	case SectionEvenPage:
+		return "section break (even page)"
+	}
+	return "line break"
+}
+
+// ObjectData is an object of another program that the document embeds or
+// links to (OLE), such as a worksheet, a drawing or an equation made with an
+// older equation editor. Its content is not read; the text says that it is
+// there and what it is.
+type ObjectData struct {
+	// Name says what the object is, in words: "Excel worksheet", "Visio
+	// drawing", "equation (MathType)". For a kind of object the reader does
+	// not know, it is the ProgID.
+	Name string
+	// ProgID names the program and the kind of object as the file states it,
+	// such as "Excel.Sheet.12". It may be empty.
+	ProgID string
+	// Title is what the document says the object shows, or empty.
+	Title string
+	// Equation reports that the object is an equation.
+	Equation bool
+	// Linked reports that the object is kept in another file, which the
+	// document refers to and the reader does not open.
+	Linked bool
+}
+
+// Describe returns what the object is, on one line: "embedded Excel
+// worksheet", "linked Word document: Annual report", "equation (MathType)".
+func (o *ObjectData) Describe() string {
+	s := o.Name
+	switch {
+	case o.Equation:
+	case o.Linked:
+		s = "linked " + s
+	default:
+		s = "embedded " + s
+	}
+	if o.Title != "" {
+		s += ": " + o.Title
+	}
+	return clip(s, maxDescribe)
+}
+
+// maxDescribe bounds the description of an object, in characters.
+const maxDescribe = 200
+
+// clip puts s on one line, with runs of white space as one space, and cuts
+// it to at most max characters, with "…" when something was cut.
+func clip(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) > max {
+		s = string([]rune(s)[:max]) + "…"
+	}
+	return s
 }
 
 // NoteData is the content of a Note block: a footnote or an endnote.
@@ -211,7 +304,9 @@ type InlineKind int
 const (
 	// Text is a run of text with one set of formatting.
 	Text InlineKind = iota
-	// Break is a line break inside a paragraph.
+	// Break is a line break inside a paragraph, or a page break with text on
+	// both sides of it when page breaks are asked for. Inline.Break says
+	// which.
 	Break
 	// NoteRef is the place in the text where a footnote or an endnote is
 	// referred to. Inline.Note names the note, and Inline.Text is the mark
@@ -224,6 +319,10 @@ const (
 	// the end of the text it is about, which is the text before it that has
 	// Inline.Commented set.
 	Comment
+	// Object is an object of another program that the document embeds or
+	// links to, such as a worksheet or an equation of an older equation
+	// editor. Inline.Object holds it.
+	Object
 )
 
 // Inline is a piece of a block's content.
@@ -262,6 +361,10 @@ type Inline struct {
 	// Comment is the comment of a Comment inline, and nil for any other
 	// kind.
 	Comment *CommentData
+	// Object is the object of an Object inline, and nil for any other kind.
+	Object *ObjectData
+	// Break is what a Break inline is: LineBreak, or PageBreak.
+	Break BreakKind
 
 	// Change is the tracked change the text, line break or note reference
 	// belongs to, when changes are shown as marks. It is the zero Change in
@@ -338,9 +441,11 @@ func Append(list []Inline, in Inline) []Inline {
 }
 
 // PlainText returns the text of the inlines without formatting, with a
-// newline for each line break. The mark of a note is not part of it, and
-// neither is a comment. Neither is text shown as deleted: this is the text
-// as it reads with the changes accepted.
+// newline for each line break and a form feed for each page break. An
+// object is what it is, in square brackets: "[embedded Excel worksheet]".
+// The mark of a note is not part of it, and neither is a comment. Neither
+// is text shown as deleted: this is the text as it reads with the changes
+// accepted.
 func PlainText(inlines []Inline) string {
 	var sb strings.Builder
 	for _, in := range inlines {
@@ -351,20 +456,33 @@ func PlainText(inlines []Inline) string {
 		case Text:
 			sb.WriteString(in.Text)
 		case Break:
-			sb.WriteByte('\n')
+			sb.WriteByte(in.Break.char())
+		case Object:
+			if in.Object != nil {
+				sb.WriteString("[" + in.Object.Describe() + "]")
+			}
 		}
 	}
 	return sb.String()
 }
 
 // Empty reports whether the inlines hold nothing but white space. A
-// reference to a note is something, and so is a comment, and so is text shown
-// as deleted.
+// reference to a note is something, and so is a comment, an object, and
+// text shown as deleted.
 func Empty(inlines []Inline) bool {
 	for _, in := range inlines {
-		if in.Kind == NoteRef || in.Kind == Comment || in.Kind == Text && strings.TrimSpace(in.Text) != "" {
+		if in.Kind == NoteRef || in.Kind == Comment || in.Kind == Object || in.Kind == Text && strings.TrimSpace(in.Text) != "" {
 			return false
 		}
 	}
 	return true
+}
+
+// char returns the character a break is in plain text: a newline for a line
+// break, and a form feed for a break that starts a new page.
+func (k BreakKind) char() byte {
+	if k == LineBreak {
+		return '\n'
+	}
+	return '\f'
 }

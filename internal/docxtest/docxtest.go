@@ -538,3 +538,20 @@ func Field(instr string, result ...string) string {
 	return `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">` + Esc(instr) + `</w:instrText></w:r>` +
 		`<w:r><w:fldChar w:fldCharType="separate"/></w:r>` + strings.Join(result, "") + `<w:r><w:fldChar w:fldCharType="end"/></w:r>`
 }
+
+// OLE returns a run holding an OLE object the way Word stores one: a VML
+// shape that shows it and the o:OLEObject that names it. title is the
+// shape's alternative text. The object's own part is not written, so Word
+// shows the document without the object.
+func OLE(progID string, linked bool, title string) string {
+	typ := "Embed"
+	if linked {
+		typ = "Link"
+	}
+	alt := ""
+	if title != "" {
+		alt = ` alt="` + Esc(title) + `"`
+	}
+	return `<w:r><w:object w:dxaOrig="1440" w:dyaOrig="400"><v:shape id="_x0000_i1025" style="width:72pt;height:20pt"` + alt + `/>` +
+		`<o:OLEObject Type="` + typ + `" ProgID="` + Esc(progID) + `" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001"/></w:object></w:r>`
+}

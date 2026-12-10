@@ -87,7 +87,11 @@ func plainChanged(in []Inline) string {
 					if c.Kind == Deleted {
 						t.WriteByte(' ')
 					} else {
-						t.WriteByte('\n')
+						t.WriteByte(x.Break.char())
+					}
+				case Object:
+					if x.Object != nil {
+						t.WriteString("[" + x.Object.Describe() + "]")
 					}
 				}
 			}

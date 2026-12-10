@@ -1,9 +1,9 @@
 // Command undocx inspects Word documents.
 //
 //	undocx info [-json] [-review] file.docx
-//	undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-max BYTES] [-warnings] file.docx
-//	undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-warnings] file.docx
-//	undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] file.docx
+//	undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-breaks] [-max BYTES] [-warnings] file.docx
+//	undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-breaks] [-warnings] file.docx
+//	undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] [-breaks] file.docx
 package main
 
 import (
@@ -55,9 +55,9 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: undocx info [-json] [-review] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-max BYTES] [-warnings] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-warnings] file.docx")
-	fmt.Fprintln(os.Stderr, "       undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx markdown [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-breaks] [-max BYTES] [-warnings] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx text [-toc] [-placeholders] [-no-comments] [-changes accept|show|reject] [-breaks] [-warnings] file.docx")
+	fmt.Fprintln(os.Stderr, "       undocx blocks [-toc] [-no-comments] [-changes accept|show|reject] [-breaks] file.docx")
 	os.Exit(64)
 }
 
@@ -189,6 +189,7 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 	placeholders := fs.Bool("placeholders", false, "keep the prompts of content controls that are not filled in")
 	noComments := fs.Bool("no-comments", false, "leave out the comments")
 	changes := changesFlag(fs)
+	breaks := fs.Bool("breaks", false, "mark page breaks and section breaks that start a new page")
 	maxBytes := fs.Int("max", 0, "stop after about this many bytes (Markdown only)")
 	warnings := fs.Bool("warnings", false, "print warnings to standard error")
 	fs.Parse(args)
@@ -202,7 +203,7 @@ func convert(ctx context.Context, args []string, markdown bool) error {
 	defer doc.Close()
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
-	read := undocx.ReadOptions{TOC: *toc, Placeholders: *placeholders, OmitComments: *noComments, TrackedChanges: changes()}
+	read := undocx.ReadOptions{TOC: *toc, Placeholders: *placeholders, OmitComments: *noComments, TrackedChanges: changes(), Breaks: *breaks}
 	if markdown {
 		err = doc.WriteMarkdown(ctx, out, undocx.MarkdownOptions{ReadOptions: read, MaxBytes: *maxBytes})
 	} else {
@@ -226,6 +227,7 @@ func blocks(ctx context.Context, args []string) error {
 	toc := fs.Bool("toc", false, "keep the generated table of contents")
 	noComments := fs.Bool("no-comments", false, "leave out the comments")
 	changes := changesFlag(fs)
+	breaks := fs.Bool("breaks", false, "mark page breaks and section breaks that start a new page")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
 		usage()
@@ -238,7 +240,7 @@ func blocks(ctx context.Context, args []string) error {
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
 	enc := json.NewEncoder(out)
-	for b, err := range doc.Blocks(ctx, undocx.ReadOptions{TOC: *toc, OmitComments: *noComments, TrackedChanges: changes()}) {
+	for b, err := range doc.Blocks(ctx, undocx.ReadOptions{TOC: *toc, OmitComments: *noComments, TrackedChanges: changes(), Breaks: *breaks}) {
 		if err != nil {
 			return err
 		}
@@ -251,6 +253,7 @@ func blocks(ctx context.Context, args []string) error {
 			Rows      int      `json:"rows,omitempty"`
 			Columns   int      `json:"columns,omitempty"`
 			Continued bool     `json:"continued,omitempty"`
+			Break     string   `json:"break,omitempty"`
 			Note      string   `json:"note,omitempty"`
 			Endnote   bool     `json:"endnote,omitempty"`
 			Refs      []string `json:"refs,omitempty"`
@@ -261,6 +264,8 @@ func blocks(ctx context.Context, args []string) error {
 		case undocx.Table:
 			out.Rows, out.Columns, out.Continued = len(b.Table.Rows), b.Table.Columns, b.Table.Continued
 			out.Text = b.Text()
+		case undocx.NewPage:
+			out.Break = b.Break.String()
 		case undocx.Note:
 			out.Note, out.Endnote = b.Note.Name, b.Note.Endnote
 			out.Text = undocx.Block{Kind: undocx.Note, Note: b.Note}.Text()
