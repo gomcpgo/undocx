@@ -7,7 +7,9 @@ import (
 )
 
 // Text returns the text of the block without formatting, with its label in
-// front. A line break inside the block is a newline.
+// front. A line break inside the block is a newline, and a page break a
+// form feed; a NewPage block is a form feed alone. An embedded object is
+// what it is, in square brackets: "[embedded Excel worksheet]".
 //
 // A table is one line for each row, with a tab between cells, so that every
 // cell is in its column: a cell merged across columns is followed by as many
@@ -47,6 +49,8 @@ func (b Block) Text() string {
 // plain is Text without the comments.
 func (b Block) plain() string {
 	switch b.Kind {
+	case NewPage:
+		return "\f"
 	case Table:
 		var sb strings.Builder
 		b.Table.text(&sb)
@@ -71,6 +75,12 @@ func (b Block) plain() string {
 // Markdown marks; superscript and subscript use the HTML tags sup and sub;
 // text in a monospace font is a code span.
 //
+// An embedded object is an HTML comment that says what it is, "<!--
+// embedded Excel worksheet -->", and so are a NewPage block, "<!-- page
+// break -->", and a page break inside a paragraph. A comment that would
+// start a line with more after it is followed by a line end, since Markdown
+// would take the rest of that line as HTML.
+//
 // A list item is written as a bullet or numbered item when Markdown has
 // the syntax for its label (see LabelKind), and otherwise as a paragraph
 // that starts with its label. A block on its own does not know its place
@@ -94,6 +104,8 @@ func (b Block) plain() string {
 // looks like CriticMarkup has its brace escaped.
 func (b Block) Markdown() string {
 	switch b.Kind {
+	case NewPage:
+		return htmlComment(b.Break.String())
 	case Table:
 		var sb strings.Builder
 		b.Table.markdown(&sb)
@@ -161,6 +173,8 @@ type segment struct {
 	link    string
 	isBrk   bool
 	ref     string       // the name of a note referred to here
+	raw     string       // markup written as it is: an HTML comment
+	pad     bool         // raw is written with a space on either side
 	mark    bool         // a comment is about this text
 	comment *CommentData // a comment stands here
 	chg     Change       // the tracked change this is part of, shown as marks
@@ -187,10 +201,26 @@ func segments(in []Inline, heading bool, mode lineMode) []segment {
 		case Break:
 			// A deleted line break is not one in the text: it is part of what
 			// was deleted.
-			if mode == flat || heading && mode == lines || x.Change.Kind == Deleted {
+			switch {
+			case mode == flat || heading && mode == lines || x.Change.Kind == Deleted:
 				segs = append(segs, segment{text: " ", mark: x.Commented, chg: x.Change})
-			} else {
+			case x.Break != LineBreak && mode == lines:
+				// A page break in the middle of a paragraph is a comment in
+				// it, and the paragraph goes on.
+				segs = append(segs, segment{raw: htmlComment(x.Break.String()), pad: true, mark: x.Commented, chg: x.Change})
+			default:
 				segs = append(segs, segment{isBrk: true})
+			}
+			continue
+		case Object:
+			if x.Object == nil {
+				continue
+			}
+			if mode == flat {
+				// Inside a comment, which is CriticMarkup, as text.
+				segs = append(segs, segment{text: "[" + x.Object.Describe() + "]", mark: x.Commented, chg: x.Change})
+			} else {
+				segs = append(segs, segment{raw: htmlComment(x.Object.Describe()), mark: x.Commented, chg: x.Change})
 			}
 			continue
 		case NoteRef:
@@ -220,7 +250,7 @@ func segments(in []Inline, heading bool, mode lineMode) []segment {
 	}
 	// White space between two parts of the same link belongs to the link.
 	for i := range segs {
-		if segs[i].isBrk || segs[i].ref != "" || segs[i].comment != nil || strings.TrimSpace(segs[i].text) != "" {
+		if segs[i].isBrk || segs[i].ref != "" || segs[i].raw != "" || segs[i].comment != nil || strings.TrimSpace(segs[i].text) != "" {
 			continue
 		}
 		segs[i].link = ""
@@ -298,7 +328,12 @@ func render(in []Inline, heading, start bool, mode lineMode) string {
 		}
 		i = j
 	}
-	return strings.TrimRight(sb.String()+after, " \t")
+	s := strings.TrimRight(sb.String()+after, " \t")
+	// An HTML comment that began the last line has nothing after it.
+	if strings.HasSuffix(s, "-->\n") {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // end returns where the stretch of segments that begins at i ends: at a line
@@ -355,22 +390,43 @@ func changeMarks(sb *strings.Builder, segs []segment, i, j int, atStart bool) (i
 }
 
 // stretch writes segments that have no line break and no comment among them:
-// text, links and references to notes. atStart says that they begin a line.
+// text, links, references to notes, objects and page breaks. atStart says
+// that they begin a line.
 func stretch(sb *strings.Builder, segs []segment, atStart bool) {
 	from := sb.Len()
+	newLine := false // what comes next begins a line
 	for i := 0; i < len(segs); {
 		if segs[i].ref != "" {
 			sb.WriteString(noteRef(segs[i].ref))
+			newLine = false
+			i++
+			continue
+		}
+		if raw := segs[i].raw; raw != "" {
+			switch {
+			case atStart && sb.Len() == from || newLine:
+				// An HTML comment at the start of a line begins an HTML
+				// block, which would take the rest of the line as HTML.
+				// The rest goes on the next line.
+				sb.WriteString(raw + "\n")
+				newLine = true
+			case segs[i].pad:
+				sb.WriteString(" " + raw + " ")
+			default:
+				sb.WriteString(raw)
+			}
 			i++
 			continue
 		}
 		j := i
-		for j < len(segs) && segs[j].ref == "" && segs[j].link == segs[i].link {
+		for j < len(segs) && segs[j].ref == "" && segs[j].raw == "" && segs[j].link == segs[i].link {
 			j++
 		}
 		run := segs[i:j]
+		lineStart := atStart && sb.Len() == from || newLine
+		newLine = false
 		if segs[i].link == "" {
-			sb.WriteString(formatted(run, atStart && sb.Len() == from))
+			sb.WriteString(formatted(run, lineStart))
 		} else if text := formatted(run, false); strings.TrimSpace(text) != "" {
 			sb.WriteString("[" + text + "](" + destination(segs[i].link) + ")")
 		}
@@ -603,4 +659,15 @@ func entity(s string) bool {
 		}
 	}
 	return false
+}
+
+// htmlComment returns an HTML comment that holds s, which Markdown passes
+// on and a renderer does not show. s is put on one line, and any "--" in it
+// is made "-", so that it cannot end the comment early.
+func htmlComment(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	for strings.Contains(s, "--") {
+		s = strings.ReplaceAll(s, "--", "-")
+	}
+	return "<!-- " + s + " -->"
 }

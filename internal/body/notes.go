@@ -214,17 +214,10 @@ func (w *walker) note(p *para, kind noteKind, id int, ok bool, mark string, cust
 // again included; and a w:start of 0 numbers every note 0.
 func (w *walker) nextMark(kind noteKind) (string, error) {
 	n := &w.notes
-	if !n.sectionsLoaded {
-		n.sectionsLoaded = true
-		if w.cfg.Sections != nil {
-			s, err := w.cfg.Sections()
-			if err != nil {
-				return "", err
-			}
-			n.sections = s
-		}
+	sec, err := w.sectionAt(n.section)
+	if err != nil {
+		return "", err
 	}
-	sec := n.sections.At(n.section)
 	props, format := sec.Footnotes, "decimal"
 	if kind == endnote {
 		// Word numbers endnotes i, ii, iii when the section does not say.
@@ -252,6 +245,24 @@ func (w *walker) nextMark(kind noteKind) (string, error) {
 		n.formats[format]++
 	}
 	return cleanLabel(s), nil
+}
+
+// sectionAt returns what the reader takes from the properties of the section
+// with index i, from 0. They are read the first time they are needed, since
+// a section states them at its end.
+func (w *walker) sectionAt(i int) (wml.Section, error) {
+	n := &w.notes
+	if !n.sectionsLoaded {
+		n.sectionsLoaded = true
+		if w.cfg.Sections != nil {
+			s, err := w.cfg.Sections()
+			if err != nil {
+				return wml.DefaultSection(), err
+			}
+			n.sections = s
+		}
+	}
+	return n.sections.At(i), nil
 }
 
 // sectionEnd moves the numbering of notes on to the next section.

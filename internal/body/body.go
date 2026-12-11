@@ -86,6 +86,11 @@ type Config struct {
 	OpenComments func() (*CommentsPart, error)
 	// Changes is how tracked changes are read.
 	Changes Mode
+	// Breaks hands on page breaks, and section breaks that start a new
+	// page, as blocks of kind NewPage between the blocks of the text. A
+	// page break with text on both sides stays in its paragraph, as an
+	// inline. Otherwise a page break is a line break.
+	Breaks bool
 }
 
 // Mode is how tracked changes are read.
@@ -183,8 +188,21 @@ type walker struct {
 	boxLists *lists
 
 	// carry is the content of a paragraph that runs on into the next: one
-	// whose paragraph mark is a tracked deletion, or a drop cap.
+	// whose paragraph mark is a tracked deletion or hidden, or a drop cap.
 	carry []model.Inline
+	// held is the paragraph whose mark is hidden that carry began with,
+	// whose label and kind the paragraph it runs into takes, or nil.
+	held *heldPara
+
+	// breaks says that page breaks in the text are handed on, and nextPage
+	// is a break waiting for the next block of the text, or LineBreak for
+	// none. A break is handed on only between two blocks, so breaks in a
+	// row are one, and none comes first or last. pageAfter is a break at
+	// the end of the paragraph being finished, which waits for what is
+	// anchored in it.
+	breaks    bool
+	nextPage  model.BreakKind
+	pageAfter bool
 	// pending is the notes that the paragraph being read refers to. They
 	// are handed on after it.
 	pending []model.Block
@@ -220,6 +238,7 @@ type walker struct {
 func Read(x *xmlstream.Reader, cfg Config, yield func(model.Block) bool) (int, error) {
 	w := newWalker(x, cfg)
 	w.yield, w.out = yield, w.top
+	w.breaks = cfg.Breaks
 	err := w.readBlocks(0)
 	if err == nil && !w.stop {
 		w.flushCarry()
@@ -293,6 +312,17 @@ func (w *walker) emit(b model.Block) {
 // its paragraph was read, because a heading in a cell of a real table opens
 // none, and what a table is shows only at its end.
 func (w *walker) top(b model.Block) bool {
+	if w.nextPage != model.LineBreak && b.Kind != model.Note {
+		// A note belongs to the page before the break.
+		k := w.nextPage
+		w.nextPage = model.LineBreak
+		if w.blocks > 0 {
+			w.blocks++
+			if !w.yield(model.Block{Kind: model.NewPage, Break: k, Path: w.path}) {
+				return false
+			}
+		}
+	}
 	w.blocks++
 	if b.Kind == model.Heading {
 		for n := len(w.headings); n > 0 && w.headings[n-1].level >= b.Level; n = len(w.headings) {
@@ -686,6 +716,11 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 		return nil
 	}
 	if el.Name.Space != wml.NS {
+		if el.Name.Space == wml.NSOffice && el.Name.Local == "OLEObject" {
+			// An object shown by a VML shape outside a w:object.
+			w.object(p, wml.OLEObject(el))
+			return x.Skip()
+		}
 		// Drawings and VML shapes: nothing of theirs is text, but a text
 		// box inside one holds paragraphs, so the search goes on inside.
 		return nil
@@ -730,10 +765,20 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 		return x.Skip()
 	case "br", "cr":
 		if w.shown(p) {
-			p.inlines = append(p.inlines, model.Inline{Kind: model.Break, Commented: w.commented(), Change: w.change(p)})
+			k := model.LineBreak
+			if el.Name.Local == "br" && wml.Attr(el, "type") == "page" && w.pages() {
+				k = model.PageBreak
+			}
+			p.inlines = append(p.inlines, model.Inline{Kind: model.Break, Break: k, Commented: w.commented(), Change: w.change(p)})
 			w.feed(" ")
 		}
 		return x.Skip()
+	case "object":
+		obj, ok, err := wml.ReadObject(x)
+		if ok {
+			w.object(p, obj)
+		}
+		return err
 	case "noBreakHyphen":
 		w.text(p, "-", true)
 		return x.Skip()
@@ -758,9 +803,21 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 	case "fldChar":
 		switch wml.Attr(el, "fldCharType") {
 		case "begin":
+			// A legacy form field keeps its state here, in w:ffData.
+			form, err := wml.ReadFormField(x)
+			value, shows := w.formValue(form)
+			if shows {
+				// The value stands where the field begins, as the text of
+				// the document around it.
+				w.text(p, value, true)
+			}
 			if f := w.beginField(""); f != nil {
 				f.gone, f.change = p.isGone(), w.change(p)
+				// Whatever result a check box or a drop-down holds, Word
+				// shows its state instead.
+				f.hide = shows
 			}
+			return err
 		case "separate":
 			if n := len(w.fields); n > 0 && w.overflow == 0 {
 				w.separate(w.fields[n-1])
@@ -857,12 +914,12 @@ func (w *walker) inline(p *para, el xml.StartElement) error {
 // textBox reads the paragraphs of a text box, which are shown after the
 // paragraph it is anchored in.
 func (w *walker) textBox(p *para) error {
-	out, in, carry, pending := w.out, w.cell, w.carry, w.pending
+	out, in, carry, held, pending := w.out, w.cell, w.carry, w.held, w.pending
 	w.out = func(b model.Block) bool {
 		p.after = append(p.after, b)
 		return true
 	}
-	w.cell, w.carry, w.pending = nil, nil, nil
+	w.cell, w.carry, w.held, w.pending = nil, nil, nil, nil
 	// Word counts the numbered paragraphs of text boxes apart from those
 	// of the text: all the text boxes are one sequence, the text another.
 	lists := w.lists
@@ -876,7 +933,7 @@ func (w *walker) textBox(p *para) error {
 	w.box--
 	w.lists = lists
 	w.lists.take(w.boxLists)
-	w.out, w.cell, w.carry, w.pending = out, in, carry, pending
+	w.out, w.cell, w.carry, w.held, w.pending = out, in, carry, held, pending
 	return err
 }
 
@@ -1313,14 +1370,48 @@ func (w *walker) finish(p *para) {
 				Change: model.Change{Kind: model.Deleted, Author: p.props.Mark.Author, Date: p.props.Mark.Date}})
 		}
 		w.carry = p.inlines
+	case w.cfg.Styles.MarkHidden(p.props):
+		// Word runs a paragraph whose mark is hidden into the next one, on
+		// one line under this one's label. It still counts in its list.
+		num, numbered := w.lists.number(p.props)
+		switch {
+		case w.held != nil:
+			w.carry = p.inlines
+		case model.Empty(p.inlines):
+			// Nothing to run on: the next paragraph keeps its own label. The
+			// white space is let go, so that a long run of such paragraphs
+			// is not looked through again for each.
+			if w.pages() {
+				if _, before, after := pageEdges(p.inlines); before || after {
+					w.newPage(model.PageBreak)
+				}
+			}
+			w.carry = nil
+		default:
+			w.held = &heldPara{p.props, num, numbered}
+			w.carry = p.inlines
+		}
 	default:
 		w.block(p.props, p.inlines)
 	}
 	for _, b := range p.after {
 		w.emit(b)
 	}
+	w.settlePage()
 	if p.props.SectionEnd && w.box == 0 {
 		w.sectionEnd()
+		if w.pages() {
+			w.sectionBreak(w.notes.section)
+		}
+	}
+}
+
+// settlePage notes the page break that ended the paragraph just handed on,
+// now that what is anchored in it has been handed on too.
+func (w *walker) settlePage() {
+	if w.pageAfter {
+		w.pageAfter = false
+		w.newPage(model.PageBreak)
 	}
 }
 
@@ -1330,7 +1421,9 @@ func (w *walker) flushCarry() {
 	if len(w.carry) > 0 {
 		w.block(wml.ParaProps{}, w.carry)
 		w.carry = nil
+		w.settlePage()
 	}
+	w.held = nil
 	w.flushNotes()
 }
 
@@ -1338,15 +1431,33 @@ func (w *walker) block(props wml.ParaProps, inlines []model.Inline) {
 	// An empty numbered paragraph still takes a number, so the counting
 	// comes before the check for content.
 	num, numbered := w.lists.number(props)
+	if h := w.held; h != nil {
+		// The paragraph that ran into this one has a hidden mark: the two
+		// are one paragraph, under its label.
+		w.held = nil
+		props, num, numbered = h.props, h.num, h.numbered
+	}
+	pageAfter := false
+	if w.pages() {
+		var pageBefore bool
+		inlines, pageBefore, pageAfter = pageEdges(inlines)
+		if pageBefore || w.cfg.Styles.PageBreakBefore(props) {
+			w.newPage(model.PageBreak)
+		}
+	}
 	inlines = trim(inlines)
 	if model.Empty(inlines) {
 		// In a table an empty numbered paragraph is often all a cell
 		// holds: the number of its row.
 		if w.cell == nil || num.label == "" {
+			if pageAfter {
+				w.newPage(model.PageBreak)
+			}
 			return
 		}
 		inlines = nil
 	}
+	w.pageAfter = pageAfter
 	style := w.cfg.Styles.Para(props.Style)
 	b := model.Block{Inlines: inlines, Label: num.label}
 	if style != nil {
@@ -1401,9 +1512,9 @@ func pathTitle(label string, inlines []model.Inline) string {
 // and the text goes.
 func trim(inlines []model.Inline) []model.Inline {
 	// solid reports whether an inline is something to keep at an end: a
-	// reference to a note, or text that is more than white space.
+	// reference to a note, an object, or text that is more than white space.
 	solid := func(in *model.Inline) bool {
-		return in.Kind == model.NoteRef || in.Kind == model.Text && strings.Trim(in.Text, " \t") != ""
+		return in.Kind == model.NoteRef || in.Kind == model.Object || in.Kind == model.Text && strings.Trim(in.Text, " \t") != ""
 	}
 	first, last := -1, -1
 	for i := range inlines {

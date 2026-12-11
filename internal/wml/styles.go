@@ -112,6 +112,11 @@ type ParaProps struct {
 	// SectionEnd reports that a section of the document ends with this
 	// paragraph (a w:sectPr in its properties).
 	SectionEnd bool
+	// PageBreakBefore is w:pageBreakBefore: the paragraph starts a new page.
+	PageBreakBefore Tri
+	// MarkHidden is the w:vanish of the paragraph mark, in the w:rPr of the
+	// w:pPr. Word runs a paragraph whose mark is hidden into the next one.
+	MarkHidden Tri
 	// Old is the properties the paragraph had before a tracked change of
 	// them (w:pPrChange), or nil when there is none. The marks and the end
 	// of a section are not part of it.
@@ -127,6 +132,9 @@ func (p ParaProps) Original() ParaProps {
 	}
 	o := *p.Old
 	o.MarkDeleted, o.MarkInserted, o.Mark, o.SectionEnd, o.Old = p.MarkDeleted, p.MarkInserted, p.Mark, p.SectionEnd, nil
+	// The formatting of the mark is not either: its changes are recorded
+	// in the w:rPr of the mark.
+	o.MarkHidden = p.MarkHidden
 	return o
 }
 
@@ -278,8 +286,10 @@ func ReadParaProps(x *xmlstream.Reader) (ParaProps, error) {
 					}
 				case "sectPr":
 					p.SectionEnd = true
+				case "pageBreakBefore":
+					p.PageBreakBefore = Bool(el)
 				case "rPr", "numPr":
-					continue // look inside for a deleted mark, or the numbering
+					continue // look inside for the marks, or the numbering
 				case "pPrChange":
 					// The properties before the change, in a w:pPr of their
 					// own.
@@ -309,6 +319,10 @@ func ReadParaProps(x *xmlstream.Reader) (ParaProps, error) {
 						if !p.MarkDeleted {
 							p.Mark = ReadRevision(el)
 						}
+					}
+				case "vanish":
+					if parent == "rPr" {
+						p.MarkHidden = Bool(el)
 					}
 				case "numId":
 					if n, ok := number(Val(el)); ok && parent == "numPr" {
@@ -520,6 +534,49 @@ func (s *Styles) Outline(st *Style) int {
 		return 0 // the level that means body text
 	}
 	return level
+}
+
+// PageBreakBefore reports whether a paragraph with these properties starts
+// a new page: w:pageBreakBefore on the paragraph, or else on its style or a
+// style that one is based on, the nearest that says.
+func (s *Styles) PageBreakBefore(props ParaProps) bool {
+	if props.PageBreakBefore != Unset {
+		return props.PageBreakBefore == On
+	}
+	st := s.Para(props.Style)
+	if st == nil {
+		return false
+	}
+	on := false
+	s.chain(st.ID, func(c *Style) bool {
+		if c.Para.PageBreakBefore == Unset {
+			return true
+		}
+		on = c.Para.PageBreakBefore == On
+		return false
+	})
+	return on
+}
+
+// MarkHidden reports whether the mark of a paragraph with these properties
+// is hidden: w:vanish in the formatting of the mark, which is set on top of
+// the paragraph's style and the document defaults as a run's is. It is
+// Resolve for this one property, without building the chain of styles.
+func (s *Styles) MarkHidden(props ParaProps) bool {
+	if props.MarkHidden != Unset {
+		return props.MarkHidden == On
+	}
+	v := Unset
+	if st := s.Para(props.Style); st != nil {
+		s.chain(st.ID, func(c *Style) bool {
+			v = c.Run.Vanish
+			return v == Unset
+		})
+	}
+	if v == Unset {
+		v = s.defaults.Vanish
+	}
+	return v == On
 }
 
 // headingName returns N for the style name "heading N", 1 to 9.

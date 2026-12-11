@@ -35,9 +35,23 @@ const (
 	RestartPage
 )
 
-// Section is how one section of a document numbers its notes.
+// SectionStart is how a section begins (w:type in its w:sectPr): on a new
+// page, which is what a section that does not say does, or on the same one.
+type SectionStart int8
+
+const (
+	StartNextPage SectionStart = iota
+	StartContinuous
+	StartNextColumn
+	StartEvenPage
+	StartOddPage
+)
+
+// Section is what the reader takes from the properties of one section of a
+// document: how it numbers its notes, and how it begins.
 type Section struct {
 	Footnotes, Endnotes NoteProps
+	Start               SectionStart
 }
 
 // DefaultSection returns the numbering of a section that states none.
@@ -83,14 +97,14 @@ func (s *Sections) add(sec Section) {
 // a quick reader (xmlstream.Options.Quick).
 func SectionAttrs(n xml.Name) bool {
 	switch n.Local {
-	case "numFmt", "numStart", "numRestart":
+	case "numFmt", "numStart", "numRestart", "type":
 		return true
 	}
 	return false
 }
 
 // ReadSections reads the main part from x, which must be at its start, for
-// how each section numbers its notes. x may be quick, with SectionAttrs. A
+// how each section numbers its notes and how it begins. x may be quick, with SectionAttrs. A
 // section ends with a paragraph whose properties hold a w:sectPr, and the
 // last one with the w:sectPr of the body. Paragraphs in text boxes end no
 // section. On an error it returns the sections read before it.
@@ -139,6 +153,8 @@ func ReadSections(x *xmlstream.Reader) (Sections, error) {
 						return readNoteProps(x, &sec.Footnotes)
 					case c.Name.Space == NS && c.Name.Local == "endnotePr":
 						return readNoteProps(x, &sec.Endnotes)
+					case c.Name.Space == NS && c.Name.Local == "type":
+						sec.Start = sectionStart(Val(c))
 					}
 					return x.Skip()
 				})
@@ -186,4 +202,20 @@ func AttrOn(el xml.StartElement, local string) bool {
 		return true
 	}
 	return false
+}
+
+// sectionStart reads the value of w:type (ST_SectionMark in ECMA-376). A
+// value that is not known is the default, a new page.
+func sectionStart(v string) SectionStart {
+	switch v {
+	case "continuous":
+		return StartContinuous
+	case "nextColumn":
+		return StartNextColumn
+	case "evenPage":
+		return StartEvenPage
+	case "oddPage":
+		return StartOddPage
+	}
+	return StartNextPage
 }

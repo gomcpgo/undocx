@@ -55,9 +55,8 @@ func failures(f docxtest.Fixture, text, md string) []string {
 // why. Every other fixture must pass all its checks. A fixture listed here
 // that passes is an error too, so the list cannot go stale.
 var later = map[string]string{
-	"form-fields": "form fields",
-	"image":       "images",
-	"equation":    "equations",
+	"image":    "images",
+	"equation": "equations",
 }
 
 func TestFixtures(t *testing.T) {
@@ -514,11 +513,49 @@ func FuzzBody(f *testing.F) {
 			t.Fatalf("a NUL in the text")
 		}
 		// The other two ways of reading tracked changes go through other
-		// paths of the reader.
+		// paths of the reader, and so does marking page breaks.
 		for _, mode := range []undocx.ChangeMode{undocx.ShowMarkup, undocx.RejectAll} {
-			doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{TrackedChanges: mode}})
+			doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{TrackedChanges: mode, Breaks: true}})
 			doc.Text(ctx, undocx.ReadOptions{TrackedChanges: mode})
 		}
 		doc.Review(ctx)
 	})
+}
+
+// Page breaks marked, objects, form fields, and paragraphs whose marks are
+// hidden, in long runs.
+func TestLinearTimeBreaks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow")
+	}
+	build := func(n int) []byte {
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			// A run of paragraphs whose marks are hidden, each holding only
+			// white space in another format, then page breaks and the rest.
+			sb.WriteString(docxtest.PPr(`<w:rPr><w:vanish/></w:rPr>`, docxtest.RPr([]string{`<w:b/>`, `<w:i/>`}[i%2], " ")))
+			if i%10 == 0 {
+				sb.WriteString(para(r(fmt.Sprintf("Clause %d ", i*7919%100003)), `<w:r><w:br w:type="page"/></w:r>`, r(fmt.Sprintf("goes on %x ", i*i)),
+					docxtest.OLE("Equation.3", false, ""), form(`<w:checkBox><w:checked/></w:checkBox>`, "FORMCHECKBOX")))
+			}
+		}
+		return docxtest.New().Body(sb.String()).Bytes()
+	}
+	timeIt := func(data []byte) time.Duration {
+		best := time.Hour
+		for i := 0; i < 3; i++ {
+			doc := mustOpen(t, data)
+			start := time.Now()
+			if err := doc.WriteMarkdown(ctx, &bytes.Buffer{}, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{Breaks: true}}); err != nil {
+				t.Fatal(err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	small, large := timeIt(build(5000)), timeIt(build(50000))
+	if large > 30*small {
+		t.Errorf("10 times the document took %s against %s: more than 30 times as long", large, small)
+	}
+	t.Logf("5,000 paragraphs: %s; 50,000 paragraphs: %s", small, large)
 }

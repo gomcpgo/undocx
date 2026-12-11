@@ -59,6 +59,13 @@
 // document has comments, and whether it has tracked changes that nobody has
 // accepted or rejected.
 //
+// A legacy form field shows what it is filled in with: ☒ or ☐ for a check
+// box, the entry chosen in a drop-down list. An object of another program
+// that the document embeds, such as an equation of an older equation editor
+// or a worksheet, is an Inline of kind Object, which Markdown writes as a
+// comment, <!-- equation (MathType) -->. ReadOptions.Breaks marks page breaks
+// and the section breaks that start a new page.
+//
 // # Errors
 //
 // Errors that a caller can act on have a fixed identity:
