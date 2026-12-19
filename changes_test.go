@@ -225,6 +225,20 @@ func TestChanges(t *testing.T) {
 			},
 		},
 		{
+			"rejecting section properties restores both note formats and the old start",
+			docxtest.New().Body(para(r("A"), fnRef(1), r(" B"), enRef(1))).
+				Footnotes(fn(1, "Foot.")).Endnotes(en(1, "End.")).
+				SectPr(`<w:sectPr><w:footnotePr><w:numStart w:val="5"/></w:footnotePr><w:sectPrChange w:id="1"` + byAnn + `>` +
+					sect(`<w:numFmt w:val="upperRoman"/><w:numStart w:val="3"/>`, `<w:numFmt w:val="lowerLetter"/>`) +
+					`</w:sectPrChange></w:sectPr>`),
+			[3]string{
+				"A[^5] B[^i]\n\n[^5]: Foot.\n\n[^i]: End.\n",
+				"A[^5] B[^i]\n\n[^5]: Foot.\n\n[^i]: End.\n",
+				"A[^III] B[^a]\n\n[^III]: Foot.\n\n[^a]: End.\n",
+			},
+			[3]string{"A B\n5 Foot.\ni End.\n", "A B\n5 Foot.\ni End.\n", "A B\nIII Foot.\na End.\n"},
+		},
+		{
 			"text that reads as the arrow of a substitution has it escaped",
 			docxtest.New().Body(p("a ~> b")),
 			[3]string{"a \\~> b\n", "a \\~> b\n", "a \\~> b\n"},
@@ -255,6 +269,24 @@ func TestChanges(t *testing.T) {
 				t.Errorf("%s, mode %d: text\n%q\nwant\n%q", c.name, i, txt, c.text[i])
 			}
 		}
+	}
+}
+
+func TestRejectSectionProperties(t *testing.T) {
+	d := docxtest.New()
+	h := d.Header(p("Header"))
+	f := d.Footer(p("Footer"))
+	d.Body(ppr(`<w:sectPr>`+hdrRef("default", h)+ftrRef("default", f)+
+		`<w:footnotePr><w:numStart w:val="5"/></w:footnotePr>`+
+		`<w:sectPrChange w:id="1"`+byAnn+`><w:sectPr/></w:sectPrChange></w:sectPr>`, r("One"), fnRef(1)),
+		para(r("Two"), fnRef(2))).
+		Footnotes(fn(1, "First.") + fn(2, "Second.")).
+		SectPr(`<w:sectPr><w:sectPrChange w:id="2"` + byAnn + `><w:sectPr><w:type w:val="continuous"/>` +
+			`<w:footnotePr><w:numStart w:val="7"/><w:numRestart w:val="eachSect"/></w:footnotePr>` +
+			`</w:sectPr></w:sectPrChange></w:sectPr>`)
+	_, text := both(t, d, undocx.ReadOptions{TrackedChanges: undocx.RejectAll, HeadersFooters: true, Breaks: true})
+	if want := "[header]\nHeader\nOne\n1 First.\n[footer]\nFooter\nTwo\n1 Second.\n"; text != want {
+		t.Errorf("text = %q, want %q", text, want)
 	}
 }
 

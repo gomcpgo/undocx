@@ -148,8 +148,9 @@ func SectionAttrs(n xml.Name) bool {
 // section. On an error it returns the sections read before it.
 //
 // Word takes the numbering of notes from the sections alone, and ignores
-// what the settings part says.
-func ReadSections(x *xmlstream.Reader) (Sections, error) {
+// what the settings part says. When reject is true, use the properties
+// from before each tracked section change.
+func ReadSections(x *xmlstream.Reader, reject bool) (Sections, error) {
 	var s Sections
 	var names []string // the names of the open elements, by depth
 	for {
@@ -184,29 +185,8 @@ func ReadSections(x *xmlstream.Reader) (Sections, error) {
 				grand = names[d-3]
 			}
 			if parent == "body" || (parent == "pPr" && grand == "p") {
-				sec := DefaultSection()
-				err = children(x, func(c xml.StartElement) error {
-					switch {
-					case c.Name.Space == NS && c.Name.Local == "footnotePr":
-						return readNoteProps(x, &sec.Footnotes)
-					case c.Name.Space == NS && c.Name.Local == "endnotePr":
-						return readNoteProps(x, &sec.Endnotes)
-					case c.Name.Space == NS && c.Name.Local == "type":
-						sec.Start = sectionStart(Val(c))
-					case c.Name.Space == NS && c.Name.Local == "titlePg":
-						sec.TitlePage = Bool(c) == On
-					case c.Name.Space == NS && (c.Name.Local == "headerReference" || c.Name.Local == "footerReference"):
-						refs := &sec.Headers
-						if c.Name.Local == "footerReference" {
-							refs = &sec.Footers
-						}
-						// Of two references of one kind, the first is used.
-						if k := marginKind(Attr(c, "type")); refs[k] == "" {
-							refs[k] = relID(c)
-						}
-					}
-					return x.Skip()
-				})
+				var sec Section
+				sec, err = readSection(x, reject)
 				if err == nil {
 					s.add(sec)
 				}
@@ -218,6 +198,50 @@ func ReadSections(x *xmlstream.Reader) (Sections, error) {
 			return s, unexpectedEOF(err)
 		}
 	}
+}
+
+func readSection(x *xmlstream.Reader, reject bool) (Section, error) {
+	sec := DefaultSection()
+	var old *Section
+	err := children(x, func(c xml.StartElement) error {
+		switch c.Name.Local {
+		case "footnotePr":
+			return readNoteProps(x, &sec.Footnotes)
+		case "endnotePr":
+			return readNoteProps(x, &sec.Endnotes)
+		case "type":
+			sec.Start = sectionStart(Val(c))
+		case "titlePg":
+			sec.TitlePage = Bool(c) == On
+		case "headerReference", "footerReference":
+			refs := &sec.Headers
+			if c.Name.Local == "footerReference" {
+				refs = &sec.Footers
+			}
+			// Of two references of one kind, the first is used.
+			if k := marginKind(Attr(c, "type")); refs[k] == "" {
+				refs[k] = relID(c)
+			}
+		case "sectPrChange":
+			if reject {
+				return children(x, func(el xml.StartElement) error {
+					if el.Name.Local != "sectPr" || old != nil {
+						return x.Skip()
+					}
+					prev, err := readSection(x, false)
+					old = &prev
+					return err
+				})
+			}
+		}
+		return x.Skip()
+	})
+	if old != nil {
+		// CT_SectPrBase omits header and footer references.
+		old.Headers, old.Footers = sec.Headers, sec.Footers
+		sec = *old
+	}
+	return sec, err
 }
 
 func readNoteProps(x *xmlstream.Reader, p *NoteProps) error {

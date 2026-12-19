@@ -295,7 +295,8 @@ By default the document is read as it looks with every change accepted. `ReadOpt
 - **`Block.Inlines` carry the change** of each piece of text when changes are shown: its kind, author, date and whether it moved. A program can do its own marking.
 - **A move is a move only inside a move range** (`w:moveFromRangeStart`, `w:moveToRangeStart`). Word treats `w:moveFrom` and `w:moveTo` outside one as a deletion and an insertion, so then it is not marked as moved.
 - **A field goes with its start.** When the start of a field (`w:fldChar` begin) was inserted and the changes are rejected, its result is gone too, though the result itself was not inserted; shown, the result is marked as its start is. So Word does.
-- **Not read:** the old properties of a section (`w:sectPrChange`), with the old numbering of notes, and changes of numbering definitions (`w:numberingChange`). Text in a text box anchored in changed text is read, but not marked. In one corpus file Word keeps, on rejecting, a full stop that was deleted inside moved text, and we do not.
+- **Rejecting section changes** restores the properties in `w:sectPrChange`, including the numbering of notes. Header and footer references stay with the section because the [previous section properties](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.previoussectionproperties) do not include them.
+- **Changes of numbering definitions** (`w:numberingChange`) are still ignored. Text in a text box anchored in changed text is read, but not marked. In one corpus file Word keeps, on rejecting, a full stop that was deleted inside moved text, and we do not.
 
 ### Fields
 

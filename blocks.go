@@ -286,8 +286,8 @@ const (
 	ShowMarkup
 	// RejectAll reads it as it was before the changes: inserted text is
 	// gone, deleted text is kept, moved text appears where it was, and the
-	// formatting and the properties of paragraphs and tables are the old
-	// ones.
+	// formatting and the properties of paragraphs, tables and sections
+	// are the old ones.
 	RejectAll
 )
 
@@ -503,7 +503,7 @@ func (d *Document) chartTitle(ctx context.Context, part string) string {
 // sections reads the main part again, for how each of its sections numbers
 // its notes. Damage is not reported here: the reading of the body meets the
 // same damage and reports it, and the sections before it are still used.
-func (d *Document) sections(ctx context.Context) (wml.Sections, error) {
+func (d *Document) sections(ctx context.Context, reject bool) (wml.Sections, error) {
 	x, c, err := d.pkg.QuickXML(ctx, d.main, body.Understood, wml.SectionAttrs)
 	if err != nil {
 		if stop(err) {
@@ -512,7 +512,7 @@ func (d *Document) sections(ctx context.Context) (wml.Sections, error) {
 		return wml.Sections{}, nil
 	}
 	defer c.Close()
-	s, err := wml.ReadSections(x)
+	s, err := wml.ReadSections(x, reject)
 	if err != nil && !stop(err) {
 		err = nil
 	}
@@ -650,7 +650,7 @@ func (d *Document) Blocks(ctx context.Context, opts ReadOptions) iter.Seq2[Block
 			TOC: opts.TOC, Placeholders: opts.Placeholders,
 			Breaks:     opts.Breaks,
 			Changes:    opts.TrackedChanges.mode(),
-			Sections:   func() (wml.Sections, error) { return d.sections(ctx) },
+			Sections:   func() (wml.Sections, error) { return d.sections(ctx, opts.TrackedChanges == RejectAll) },
 			Charts:     d.charts,
 			ChartTitle: func(part string) string { return d.chartTitle(ctx, part) },
 		}
