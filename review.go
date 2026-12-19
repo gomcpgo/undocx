@@ -118,8 +118,10 @@ func (d *Document) countComments(ctx context.Context) (int, error) {
 	seen := map[string]bool{}
 	err = d.scan(ctx, d.comments, func(x depther, el xml.StartElement) bool {
 		if x.Depth() == 2 && el.Name.Space == wml.NS && el.Name.Local == "comment" {
-			// A second comment with an ID already used is not read.
-			if id := strings.TrimSpace(wml.Attr(el, "id")); refs.Any[id] && !seen[id] {
+			id := strings.TrimSpace(wml.Attr(el, "id"))
+			if seen[id] {
+				body.ReportDuplicateComment(d.log, id)
+			} else if refs.Any[id] {
 				seen[id] = true
 				n++
 			}

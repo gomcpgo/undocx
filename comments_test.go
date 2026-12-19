@@ -402,7 +402,7 @@ func TestCommentWarnings(t *testing.T) {
 				CommentsExtended(ex(1, 0, false) + ex(2, 3, false) + ex(3, 2, false) + ex(4, 77, false) + ex(88, 1, false)).
 				Body(para(on(1, "A"), r(" "), on(2, "b"), r(" "), on(3, "c"), r(" "), on(4, "d"))).Bytes(),
 			"{==A==}{>>Ann Lee, 2026-02-01: One.<<} {==b==}{>>Ann Lee, 2026-02-01: Two.<<}{>>Ann Lee, 2026-02-01, reply: Three.<<} c {==d==}{>>Ann Lee, 2026-02-01: Four.<<}\n",
-			"",
+			undocx.WarnComments,
 		},
 	}
 	for _, c := range cases {
@@ -419,6 +419,30 @@ func TestCommentWarnings(t *testing.T) {
 	doc := mustOpen(t, cases[3].doc)
 	if md, err := doc.Markdown(ctx, undocx.MarkdownOptions{ReadOptions: undocx.ReadOptions{OmitComments: true}}); err != nil || md != "A b\n" || codes(doc) != "" {
 		t.Errorf("%q, %v, warnings %q", md, err, codes(doc))
+	}
+}
+
+func TestDuplicateCommentID(t *testing.T) {
+	data := docxtest.New().Comments(cm(17, "First.") + cm(17, "Second.") + cm(17, "Third.") + cm(18, "Next.")).
+		Body(para(on(17, "A"), r(" "), on(18, "B"))).Bytes()
+	doc := mustOpen(t, data)
+	if _, err := doc.Text(ctx, undocx.ReadOptions{OmitComments: true}); err != nil || len(doc.Warnings()) != 0 {
+		t.Fatalf("omitting comments: %v, warnings %v", err, doc.Warnings())
+	}
+	review, err := doc.Review(ctx)
+	if err != nil || review.Comments != 2 {
+		t.Fatalf("review: %+v, %v", review, err)
+	}
+	if warnings := doc.Warnings(); len(warnings) != 1 || warnings[0].Code != undocx.WarnComments ||
+		!strings.Contains(warnings[0].Message, "17") {
+		t.Errorf("review warnings: %v", warnings)
+	}
+	md, err := doc.Markdown(ctx, undocx.MarkdownOptions{})
+	if err != nil || md != "{==A==}{>>Ann Lee, 2026-02-01: First.<<} {==B==}{>>Ann Lee, 2026-02-01: Next.<<}\n" {
+		t.Errorf("Markdown: %q, %v", md, err)
+	}
+	if warnings := doc.Warnings(); len(warnings) != 1 {
+		t.Errorf("warnings after reading again: %v", warnings)
 	}
 }
 

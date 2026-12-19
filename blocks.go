@@ -197,8 +197,8 @@ const (
 	// Deprecated: nothing reports it.
 	WarnSettings = "settings"
 	// WarnComments: the comments could not be read in full, or some were
-	// left out: the text refers to comments that the document does not
-	// have, or comments are attached to text that is deleted or hidden.
+	// left out because they reuse an ID, are missing or refer to deleted
+	// or hidden text.
 	WarnComments = body.WarnComments
 	// WarnReview: a part could not be read to its end while Review was
 	// looking for comments and tracked changes.

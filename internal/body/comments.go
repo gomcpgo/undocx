@@ -17,8 +17,7 @@ import (
 
 const (
 	// WarnComments: the comments could not be read in full, or some were
-	// left out: the text refers to comments the document does not have, or
-	// comments are attached to text that is not shown.
+	// left out because they reuse an ID, are missing or refer to hidden text.
 	WarnComments = "comments"
 
 	// maxRanges is how many comments may be open over the same text. Word
@@ -312,6 +311,12 @@ func (w *walker) loadComments() error {
 	return nil
 }
 
+// ReportDuplicateComment gives the same warning when counting and reading
+// comments, so the log keeps it once per ID.
+func ReportDuplicateComment(log *diag.Log, id string) {
+	log.Add(WarnComments, "several comments share ID %.64q, only the first was kept", id)
+}
+
 // readComments reads a comments part: each comment by its ID, and all of
 // them in the order of the part. On an error it returns the comments read
 // before it.
@@ -322,7 +327,11 @@ func (w *walker) readComments(byID map[string]*comment) ([]*comment, error) {
 	w.paraIDs = &ids
 	err := w.stories("comment", func(el xml.StartElement) bool {
 		id := strings.TrimSpace(wml.Attr(el, "id"))
-		if _, twice := byID[id]; twice || id == "" {
+		if id == "" {
+			return false
+		}
+		if _, twice := byID[id]; twice {
+			ReportDuplicateComment(w.cfg.Log, id)
 			return false
 		}
 		cur = &comment{id: id, data: model.CommentData{
