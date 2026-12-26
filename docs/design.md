@@ -178,6 +178,7 @@ As Markdown:
 
 - **A pipe table where Markdown can write one,** and an HTML table where it cannot: a merged cell, a table in a cell, or more than one header row.
 - **In a pipe table the first row is the header,** because the syntax needs one. A later part of a long table that has no header rows gets an empty header, since its first row is a row of data.
+- **A pipe column has one alignment.** If the paragraphs that specify one (`w:jc`, directly or through a paragraph style) agree on left, centre or right, the delimiter is `:--`, `:-:` or `--:`. A conflict, an unsupported alignment or no setting leaves it `---`.
 - **A cell is one line.** Its paragraphs are joined with `<br>`, a list item starts with its label, and every `|` is escaped, which the syntax asks for even in a code span. In a link address it is written `%7C`.
 - **Rows are filled out with empty cells to the table's width,** up to 64 columns. In a wider table, which Word cannot make, only the header is, so that one very long row cannot make every other row long.
 - **In an HTML table nothing is Markdown.** A Markdown reader takes the lines of an HTML block as they stand, so bold, links and line breaks are tags, and `<`, `>` and `&` are character references. There is no empty line in it, which would end the block.

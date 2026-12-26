@@ -1537,9 +1537,12 @@ func (w *walker) block(props wml.ParaProps, inlines []model.Inline) {
 	}
 	w.pageAfter = pageAfter
 	style := w.cfg.Styles.Para(props.Style)
-	b := model.Block{Inlines: inlines, Label: num.label}
+	b := model.Block{Inlines: inlines, Label: num.label, Alignment: props.Alignment}
 	if style != nil {
 		b.Style = style.Name
+		if b.Alignment == "" {
+			b.Alignment = w.cfg.Styles.Alignment(style.ID)
+		}
 	}
 	level := props.Outline
 	switch {
