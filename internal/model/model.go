@@ -85,6 +85,9 @@ type Block struct {
 	// "heading 1", "Quote". It is empty when the paragraph names no style
 	// or the style is not defined.
 	Style string
+	// Alignment is the paragraph's w:jc value, set on the paragraph or
+	// inherited from its style. It is empty when neither sets it.
+	Alignment string
 	// Path is the headings the block stands under, outermost first: for a
 	// paragraph in section 3.2, the text of heading 3 and of heading 3.2.
 	// For a heading it is the headings above it. The slice is shared

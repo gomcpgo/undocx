@@ -95,8 +95,9 @@ func (p RunProps) Original() RunProps {
 // ParaProps is what a w:pPr element states, of the properties the reader
 // uses.
 type ParaProps struct {
-	Style   string // w:pStyle: the ID of a paragraph style
-	Outline int    // w:outlineLvl plus one: 1 to 9 for a heading level, 10 for body text, 0 when unset
+	Style     string // w:pStyle: the ID of a paragraph style
+	Alignment string // w:jc, empty when unset
+	Outline   int    // w:outlineLvl plus one: 1 to 9 for a heading level, 10 for body text, 0 when unset
 	// MarkDeleted reports that the paragraph mark is a tracked deletion or
 	// was moved away: with the change accepted, this paragraph runs on into
 	// the next. MarkInserted reports that it is a tracked insertion or was
@@ -276,6 +277,8 @@ func ReadParaProps(x *xmlstream.Reader) (ParaProps, error) {
 				switch el.Name.Local {
 				case "pStyle":
 					p.Style = Val(el)
+				case "jc":
+					p.Alignment = Val(el)
 				case "outlineLvl":
 					if n, err := strconv.Atoi(Val(el)); err == nil && n >= 0 && n <= 9 {
 						p.Outline = n + 1
@@ -534,6 +537,17 @@ func (s *Styles) Outline(st *Style) int {
 		return 0 // the level that means body text
 	}
 	return level
+}
+
+// Alignment returns the w:jc of the nearest paragraph style in the chain
+// that sets it, or an empty string if none does.
+func (s *Styles) Alignment(id string) string {
+	var alignment string
+	s.chain(id, func(st *Style) bool {
+		alignment = st.Para.Alignment
+		return alignment == ""
+	})
+	return alignment
 }
 
 // PageBreakBefore reports whether a paragraph with these properties starts

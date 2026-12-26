@@ -113,32 +113,42 @@ func oneLine(s string) string {
 
 // pipe reports whether the table can be written as a Markdown pipe table:
 // no cell is merged, no cell holds a table, and no row but the first is a
-// header row.
-func (t *TableData) pipe() bool {
+// header row. A pipe column gets a single alignment, so the paragraphs
+// that specify one must agree.
+func (t *TableData) pipe() (map[int]string, bool) {
+	align := make(map[int]string)
 	for i, row := range t.Rows {
 		if row.Header && i > 0 {
-			return false
+			return nil, false
 		}
 		for _, c := range row.Cells {
 			if c.ColSpan > 1 || c.RowSpan > 1 {
-				return false
+				return nil, false
 			}
 			for _, b := range c.Blocks {
 				if b.Kind == Table {
-					return false
+					return nil, false
+				}
+				if b.Alignment == "" {
+					continue
+				}
+				if prev := align[c.Col]; prev != "" && prev != b.Alignment {
+					align[c.Col] = "mixed"
+				} else {
+					align[c.Col] = b.Alignment
 				}
 			}
 		}
 	}
-	return true
+	return align, true
 }
 
 func (t *TableData) markdown(sb *strings.Builder) {
 	if t == nil || len(t.Rows) == 0 {
 		return
 	}
-	if t.pipe() {
-		t.pipeTable(sb)
+	if align, ok := t.pipe(); ok {
+		t.pipeTable(sb, align)
 	} else {
 		t.html(sb)
 	}
@@ -147,7 +157,7 @@ func (t *TableData) markdown(sb *strings.Builder) {
 // pipeTable writes the table in the pipe syntax. Its first row is the
 // header, as the syntax needs one. A later part of a long table that has no
 // header rows gets an empty header, since its first row is a row of data.
-func (t *TableData) pipeTable(sb *strings.Builder) {
+func (t *TableData) pipeTable(sb *strings.Builder, align map[int]string) {
 	cols := max(t.width(), 1)
 	pad := cols
 	if cols > padColumns {
@@ -161,8 +171,17 @@ func (t *TableData) pipeTable(sb *strings.Builder) {
 		rows = rows[1:]
 	}
 	sb.WriteString("\n|")
-	for range cols {
-		sb.WriteString(" --- |")
+	for col := range cols {
+		switch align[col] {
+		case "left":
+			sb.WriteString(" :-- |")
+		case "center":
+			sb.WriteString(" :-: |")
+		case "right":
+			sb.WriteString(" --: |")
+		default:
+			sb.WriteString(" --- |")
+		}
 	}
 	for _, row := range rows {
 		sb.WriteByte('\n')

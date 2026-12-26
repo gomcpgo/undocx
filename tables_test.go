@@ -42,6 +42,9 @@ func blocksOf(t *testing.T, doc *undocx.Document) []undocx.Block {
 
 // Both outputs of a table, for each shape a table can take.
 func TestTables(t *testing.T) {
+	aligned := func(align, text string) string {
+		return tcPr("", docxtest.PPr(`<w:jc w:val="`+align+`"/>`, r(text)))
+	}
 	bullets := abs(0, lvl(0, 1, "bullet", "•", ""), lvl(1, 1, "decimal", "%2.", "")) + num(1, 0, "")
 	cases := []struct {
 		name, body, md, text string
@@ -51,6 +54,21 @@ func TestTables(t *testing.T) {
 			tbl(2, tr(tc("Name"), tc("Role")), tr(tc("Ann"), tc("Lead"))),
 			"| Name | Role |\n| --- | --- |\n| Ann | Lead |\n",
 			"Name\tRole\nAnn\tLead\n",
+		},
+		{
+			"paragraph alignment sets the column, even after a skipped cell",
+			tbl(4, tr(tc("Metric"), tc("Region"), tc("Count"), tc("Status")),
+				tr(aligned("left", "Builds"), aligned("center", "East"), aligned("right", "120"), tc("Done")),
+				trPr(`<w:gridBefore w:val="2"/>`, aligned("right", "14"), tc("Ready"))),
+			"| Metric | Region | Count | Status |\n| :-- | :-: | --: | --- |\n| Builds | East | 120 | Done |\n|  |  | 14 | Ready |\n",
+			"Metric\tRegion\tCount\tStatus\nBuilds\tEast\t120\tDone\n\t\t14\tReady\n",
+		},
+		{
+			"conflicting alignments and justification have no pipe alignment",
+			tbl(2, tr(tc("Name"), tc("Note")), tr(aligned("left", "Ann"), aligned("both", "Lead")),
+				tr(aligned("right", "Sam"), tc("Assistant"))),
+			"| Name | Note |\n| --- | --- |\n| Ann | Lead |\n| Sam | Assistant |\n",
+			"Name\tNote\nAnn\tLead\nSam\tAssistant\n",
 		},
 		{
 			"what would end a cell or a line is escaped, and paragraphs are joined",
@@ -215,6 +233,16 @@ func TestTables(t *testing.T) {
 		if got := text(t, d); got != c.text {
 			t.Errorf("%s: text\n%q\nwant\n%q", c.name, got, c.text)
 		}
+	}
+}
+
+func TestTableAlignmentStyles(t *testing.T) {
+	styles := docxtest.Style("Number", "Number", "", `<w:jc w:val="right"/>`, "") +
+		docxtest.Style("Price", "Price", "Number", "", "")
+	d := docxtest.New().Styles(styles).Body(tbl(2, tr(tc("Cost"), tc("Rank")),
+		tr(tcPr("", docxtest.PStyle("Price", "12")), tcPr("", docxtest.PPr(`<w:pStyle w:val="Price"/><w:jc w:val="center"/>`, r("1"))))))
+	if got, want := markdown(t, d), "| Cost | Rank |\n| --: | :-: |\n| 12 | 1 |\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
