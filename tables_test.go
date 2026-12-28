@@ -132,8 +132,20 @@ func TestTables(t *testing.T) {
 		{
 			"lists in a cell keep their labels, and a number alone in a cell is kept; outside a table it only counts",
 			tbl(2, tr(tcPr("", pnum(1, 1, "")), tcPr("", pnum(1, 0, "first"), pnum(1, 0, "second"))), tr(tcPr("", pnum(1, 1, "")), tc("x"))) + pnum(1, 1, "") + pnum(1, 1, "top"),
-			"| 1. | • first<br>• second |\n| --- | --- |\n| 1. | x |\n\n3. top\n",
+			"| &nbsp;&nbsp;1. | • first<br>• second |\n| --- | --- |\n| &nbsp;&nbsp;1. | x |\n\n3. top\n",
 			"1.\t• first • second\n1.\tx\n  3. top\n",
+		},
+		{
+			"a nested list item keeps its indent in a pipe table",
+			tbl(2, tr(tc("Steps"), tcPr("", pnum(1, 0, "first"), pnum(1, 1, "a|b"), p("plain"), pnum(1, 0, "last")))),
+			"| Steps | • first<br>&nbsp;&nbsp;1. a\\|b<br>plain<br>• last |\n| --- | --- |\n",
+			"Steps\t• first 1. a|b plain • last\n",
+		},
+		{
+			"a nested list item keeps its indent in a merged cell",
+			tbl(2, tr(tc("A"), tc("B")), tr(tcPr(`<w:gridSpan w:val="2"/>`, pnum(1, 0, "first"), pnum(1, 1, "x & y")))),
+			"<table>\n<tr><td>A</td><td>B</td></tr>\n<tr><td colspan=\"2\">• first<br>&nbsp;&nbsp;1. x &amp; y</td></tr>\n</table>\n",
+			"A\tB\n• first 1. x & y\n",
 		},
 		{
 			"a cell continuing a merge that nothing began is a cell of its own",

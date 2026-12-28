@@ -182,6 +182,7 @@ As Markdown:
 - **Rows are filled out with empty cells to the table's width,** up to 64 columns. In a wider table, which Word cannot make, only the header is, so that one very long row cannot make every other row long.
 - **In an HTML table nothing is Markdown.** A Markdown reader takes the lines of an HTML block as they stand, so bold, links and line breaks are tags, and `<`, `>` and `&` are character references. There is no empty line in it, which would end the block.
 - **A column a row leaves empty gets an empty cell in HTML; a column covered by a cell merged from above does not.**
+- **List items in a cell are indented by two non-breaking spaces for each level below the first.** Both pipe and HTML tables keep these spaces where a reader would collapse ordinary ones.
 
 As plain text:
 

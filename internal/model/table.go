@@ -189,6 +189,16 @@ func pipeRow(sb *strings.Builder, row Row, cols int) {
 	}
 }
 
+// Ordinary spaces collapse after <br> and are trimmed at the start of a
+// pipe cell. Write the indent separately so escaping the text leaves it alone.
+func indentCellList(sb *strings.Builder, b Block) {
+	if b.Kind == ListItem {
+		for level := 1; level < min(b.Level, 9); level++ {
+			sb.WriteString("&nbsp;&nbsp;")
+		}
+	}
+}
+
 // pipeCell writes the content of a cell on one line: its paragraphs joined
 // with <br>, and every | escaped, which the syntax asks for even inside a
 // code span.
@@ -202,6 +212,7 @@ func pipeCell(sb *strings.Builder, c Cell) {
 		if n++; n > 1 {
 			sb.WriteString("<br>")
 		}
+		indentCellList(sb, b)
 		if strings.ContainsAny(s, "|\n") {
 			s = strings.NewReplacer("|", `\|`, "\n", " ").Replace(s)
 		}
@@ -307,6 +318,7 @@ func htmlCell(sb *strings.Builder, c Cell) {
 			sb.WriteString("<br>")
 		}
 		wasText = true
+		indentCellList(sb, b)
 		heading := b.Kind == Heading || b.Kind == Title
 		if heading {
 			sb.WriteString("<strong>")
